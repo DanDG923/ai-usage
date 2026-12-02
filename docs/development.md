@@ -38,6 +38,18 @@ CI does not run `npm audit`, does not build the portable executable, does not ru
 
 CI combines verification and packaging to avoid duplicate setup/renderer builds; releases still rebuild and audit the tagged commit, in a job whose token cannot write to the repository (see [Releasing](releasing.md)).
 
+### Rehearsing a Windows installer or portable executable
+
+Building or auditing the artifacts does not run them. To launch a packaged test build, use a disposable Windows VM (preferred) or a dedicated Windows test account for per-user tests. Do not run a candidate on the account that owns your normal AI Usage install, even if that app is closed. For installer or in-place update tests, install the previous stable build inside the VM, not on the daily-use account. Keep VM snapshots or a fresh test profile so you can repeat the test.
+
+If you set `AI_USAGE_TEST_ROOT` for a rehearsal, use a new absolute directory. It redirects selected app data, including the database, and prevents the app from changing the Windows login item. It does **not** isolate the NSIS wrapper, Windows shortcuts, Electron's entire profile, or provider credentials. Use synthetic data unless the test specifically requires a separate, signed-in test account.
+
+For a portable rehearsal with a stable install already in the test VM:
+
+1. Before launch, record the installed copy's Start menu and desktop shortcut targets (where present) and its Windows startup entry (including whether it is absent).
+2. Launch the portable artifact, check that it opens and can be reopened from the tray, then quit it from the tray.
+3. Compare the shortcuts and startup entry with the baseline. Launch the stable app from the original Start menu shortcut and confirm it still opens the installed executable and version, not the portable launcher or a temporary extraction path. Treat any unexpected change as a failed rehearsal, even if the portable app appeared to work.
+
 ## Tests
 
 The tests are in `tests/`, one folder per feature: `app` (the main process, its bridge and windows), `collectors`, `claude-code` (setup, the installer and the mod), `store`, `quota` (the forecast and the readings it is made from), `fable`, `costs`, `renderer`, `tray` (the icon, the flyout, notifications and the verdict) and `updates` (the updater and the release tools). Both runners take every `tests/*/*.test.cjs`, so a new test file goes in one of those folders; a file left directly in `tests/` is not run. `tests/setup.cjs`, `tests/helpers/` and `tests/fixtures/` are shared.
