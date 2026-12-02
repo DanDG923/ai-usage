@@ -94,7 +94,7 @@ test('legacy catalogue migration preserves ownership of every existing row', (t)
   t.after(() => reopened.close());
   const price = reopened.resolvePrice('gpt-5.6-sol');
   reopened.restoreFromExport({ schemaVersion: 1, prices: [{ ...price, input_usd_per_million: 123 }] });
-  assert.equal(reopened.resolvePrice('gpt-5.6-sol').input_usd_per_million, 4);
+  assert.equal(reopened.resolvePrice('gpt-5.6-sol').input_usd_per_million, 5);
 });
 
 test('partial Claude transcript failures retain good scan times and reach the refresh warning', async (t) => {

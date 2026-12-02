@@ -9,7 +9,7 @@ const { FABLE_BUCKET_NAME } = require('../fable-projection.cjs');
 const { PROVIDERS } = require('../providers.mjs');
 const { LEGACY_FABLE_BUCKET_NAME, iso } = require('./shared.cjs');
 const { DEFAULT_SETTINGS, SETTING_ALIASES } = require('./settings.cjs');
-const { BUILT_IN_PRICES } = require('./pricing.cjs');
+const { BUILT_IN_PRICES, BUILT_IN_PRICE_BY_MODEL } = require('./pricing.cjs');
 
 // SQLITE_CORRUPT and SQLITE_NOTADB: the file exists but SQLite cannot read it.
 const UNREADABLE_DATABASE_CODES = new Set([11, 26]);
@@ -379,6 +379,22 @@ function seed(store) {
       entry.effectiveFrom,
       entry.sourceUrl,
     );
+  }
+  // Refresh only the exact former GPT-5.6 Sol seed. An explicit override can
+  // contain the same numbers and still belongs to the user.
+  const sol = BUILT_IN_PRICE_BY_MODEL.get('gpt-5.6-sol');
+  if (sol) {
+    store.prepare(`UPDATE price_catalog SET input_usd_per_million = ?,
+        cache_write_usd_per_million = ?, cache_write_1h_usd_per_million = ?,
+        cache_read_usd_per_million = ?, output_usd_per_million = ?,
+        effective_from = ?, source_url = ?
+        WHERE model = ? AND is_seed = 1 AND input_usd_per_million = 4
+          AND cache_write_usd_per_million = 5 AND cache_write_1h_usd_per_million = 5
+          AND cache_read_usd_per_million = 0.4 AND output_usd_per_million = 20
+          AND effective_from = '2026-08-01'
+          AND source_url = 'https://developers.openai.com/api/docs/models/compare'`)
+      .run(sol.input, sol.cacheWrite, sol.cacheWrite1h, sol.cacheRead, sol.output,
+        sol.effectiveFrom, sol.sourceUrl, sol.model);
   }
   // Repair only the obsolete built-in Sonnet row. User-edited rows do not
   // match this complete old vector and are left alone.
