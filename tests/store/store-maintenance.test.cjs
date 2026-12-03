@@ -121,11 +121,11 @@ test('cycle history summarises each past window with its peak, readings, and cur
   assert.equal(cycles.length, 2);
   assert.equal(cycles[0].current, true);
   assert.equal(cycles[0].peakUsedPercent, 12);
-  assert.equal(cycles[0].cost, 0.8);
+  assert.equal(cycles[0].cost, 1);
   assert.equal(cycles[1].current, false);
   assert.equal(cycles[1].peakUsedPercent, 91);
   assert.equal(cycles[1].readings, 4);
-  assert.equal(cycles[1].cost, 0.4);
+  assert.equal(cycles[1].cost, 0.5);
   assert.equal(cycles[1].tokens, 100_000);
   const snapshot = store.getDashboardSnapshot(30, NOW);
   assert.equal(snapshot.cycles.codex.length, 2);
@@ -140,7 +140,7 @@ test('cost analytics attribute tokens to projects and carry the project onto ses
   const costs = store.getCostAnalytics(30, store.getSettings(), NOW);
   assert.equal(costs.byProject.length, 2);
   assert.equal(costs.byProject[0].project, 'C:\\work\\alpha');
-  assert.equal(costs.byProject[0].cost, 0.9);
+  assert.equal(costs.byProject[0].cost, 1);
   assert.equal(costs.byProject[0].sessionCount, 2);
   assert.deepEqual(costs.byProject[0].sources, ['claude', 'codex']);
   assert.equal(costs.byProject[1].project, null);
@@ -161,8 +161,8 @@ test('the CSV export lists every ledger record with its priced value and escapes
   assert.equal(lines[0], 'occurred_at,source,model,project,session_id,input_tokens,cached_input_tokens,cache_write_5m_input_tokens,cache_write_1h_input_tokens,output_tokens,reasoning_output_tokens,api_equivalent_usd,priced');
   assert.match(lines[1], /mystery-model,,,10,0,0,0,0,0,0,no$/);
   // 1M prompt tokens crosses the GPT-5.6 long-context threshold: input and
-  // cache reads double, output is 1.5×. (500k×4×2 + 500k×0.4×2 + 1k×20×1.5)/1M.
-  assert.match(lines[2], /"C:\\work, alpha","quoted ""id""",1000000,500000,0,0,1000,0,4\.43,yes$/);
+  // cache reads double, output is 1.5×. (500k×5×2 + 500k×0.5×2 + 1k×30×1.5)/1M.
+  assert.match(lines[2], /"C:\\work, alpha","quoted ""id""",1000000,500000,0,0,1000,0,5\.545,yes$/);
 }));
 
 test('restore accepts the project column and the price cache is scoped to one analytics run', () => withStore((store) => {

@@ -60,10 +60,10 @@ test('model categories preserve per-request context tiers, cache subsets and cur
   }
   const costs = store.getCostAnalytics(7);
   const row = costs.byModel[0];
-  const expected = { input: 1.76, cacheRead: 0.048, cacheWrite5m: 0, cacheWrite1h: 0, output: 0.4 };
+  const expected = { input: 2.2, cacheRead: 0.06, cacheWrite5m: 0, cacheWrite1h: 0, output: 0.6 };
   for (const [key, amount] of Object.entries(expected)) assert.ok(Math.abs(row.costBreakdown[key] - amount) < 1e-10, key);
   assert.equal(row.costShare, 1);
-  assert.equal(row.cost, 2.21);
+  assert.equal(row.cost, 2.86);
   assert.equal(costs.actual, row.cost);
 }));
 
@@ -138,7 +138,7 @@ test('reasoning is an informational output subset, not an additional charge or t
   assert.equal(costs.byModel[0].totalTokens, 1_100);
   assert.equal(costs.byModel[0].outputTokens, 100);
   assert.equal(costs.byModel[0].reasoningOutputTokens, 40);
-  assert.equal(store.calculateCost(store.db.prepare('SELECT * FROM usage_events').get()).actualUsd, 0.00456);
+  assert.equal(store.calculateCost(store.db.prepare('SELECT * FROM usage_events').get()).actualUsd, 0.0062);
 }));
 
 test('Claude five-minute and one-hour cache writes use separate prices', () => withStore((store) => {
@@ -158,8 +158,8 @@ test('GPT-5.6 requests above 272K input apply the published long-context multipl
     cached_input_tokens: 0, cache_write_input_tokens: 0,
     output_tokens: 100_000, reasoning_output_tokens: 0, reported_cost_usd: null,
   });
-  assert.equal(cost.actualUsd, 5.4);
-  assert.equal(cost.withoutCacheUsd, 5.4);
+  assert.equal(cost.actualUsd, 7.5);
+  assert.equal(cost.withoutCacheUsd, 7.5);
   assert.equal(cost.longContext, true);
 }));
 
@@ -170,8 +170,8 @@ test('GPT-5.6 long-context eligibility includes the cached part of prompt input'
     output_tokens: 0, reasoning_output_tokens: 0, reported_cost_usd: null,
   });
   assert.equal(cost.longContext, true);
-  assert.equal(cost.actualUsd, 1.52);
-  assert.equal(cost.withoutCacheUsd, 2.24);
+  assert.equal(cost.actualUsd, 1.9);
+  assert.equal(cost.withoutCacheUsd, 2.8);
 }));
 
 test('changing display currency also selects a coherent default conversion rate', () => withStore((store) => {
