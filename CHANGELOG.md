@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.68
+
+- - Update GPT-5.6 Sol cost estimates to OpenAI's standard rates while preserving custom prices.
+- Keep isolated Windows rehearsal builds from changing Windows login settings.
+- Update the cross-spawn dependency to 7.1.2.
+
 ## 1.0.67
 
 - Update Electron to 45.5.0 and the Claude Agent SDK to 0.3.330.
