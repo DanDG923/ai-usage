@@ -7,6 +7,7 @@
 // compares the two on the demo snapshots so they cannot drift apart.
 
 const { SOURCES, evidenceNeedsRefresh, stalePoolWindow, subscriptionVisible } = require('./dashboard-decision.cjs');
+const { activeHoursBetween } = require('./forecast/calendar.cjs');
 const { isMainWindow, selectDisplayedWindows } = require('./quota-selection.cjs');
 const { displayedRemaining, isEstimated, poolLimited, primaryWindow, quotaWindows } = require('./notifications.cjs');
 const { CODEX, FABLE, allowanceHost, isMainLimitId, providerBySnapshotKey } = require('./providers.mjs');
@@ -97,31 +98,6 @@ function subtitleOf(id, current, source) {
 function stateOf(window) {
   if (!window || window.forecast?.expired) return 'unknown';
   return STATES.has(window.forecast?.state) ? window.forecast.state : 'unknown';
-}
-
-// Active hours between two instants, stepping local hour boundaries as the
-// forecast engine and src/budget.ts do.
-/**
- * @param {number} startMs
- * @param {number} endMs
- * @param {import('./types').Schedule} schedule
- */
-function activeHoursBetween(startMs, endMs, schedule) {
-  if (!(endMs > startMs)) return 0;
-  let total = 0;
-  let cursor = startMs;
-  while (cursor < endMs) {
-    const boundary = new Date(cursor);
-    boundary.setMinutes(60, 0, 0);
-    const next = Math.min(endMs, boundary.getTime());
-    const middle = new Date((cursor + next) / 2);
-    const hour = middle.getHours() + middle.getMinutes() / 60;
-    if (schedule.activeDays.includes(middle.getDay()) && hour >= schedule.startHour && hour < schedule.endHour) {
-      total += (next - cursor) / 3_600_000;
-    }
-    cursor = next;
-  }
-  return total;
 }
 
 // The share of the allowance that fits in each remaining active day while

@@ -203,12 +203,6 @@ const LONG_CONTEXT_PRICING = new Map(
 const LONG_CONTEXT_THRESHOLDS = [...new Set([...LONG_CONTEXT_PRICING.values()].map((rule) => rule.threshold))]
   .sort((a, b) => a - b);
 
-// Legacy tuple form kept for callers that only need the rate vectors.
-/** @type {[string, number, number, number, number, number][]} */
-const PRICE_ROWS = BUILT_IN_PRICES.map((entry) => [
-  entry.model, entry.input, entry.cacheWrite, entry.cacheWrite1h, entry.cacheRead, entry.output,
-]);
-
 // How many thresholds a request's prompt is over, as calculateCost's
 // contextTier. Queries that sum requests group by it, so no sum mixes requests
 // either side of the threshold their model is priced by.
@@ -485,6 +479,6 @@ function calculateCost(store, row) {
 
 module.exports = {
   BUILT_IN_PRICES, BUILT_IN_PRICE_BY_MODEL, contextTierSql, CONTEXT_TIER_SQL, priceModelName, priceEffectiveFrom,
-  priceSourceUrl, PRICE_ROWS, withPriceCache, resolvePrice, lookupPrice, getPriceCatalog, updatePrice, resetPrice,
+  priceSourceUrl, withPriceCache, resolvePrice, lookupPrice, getPriceCatalog, updatePrice, resetPrice,
   calculateCost,
 };

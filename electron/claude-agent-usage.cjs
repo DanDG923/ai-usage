@@ -5,6 +5,7 @@ const { providerProcessOptions } = require('./provider-executable.cjs');
 const DEFAULT_TIMEOUT_MS = 10_000;
 const { setTimeout: delay } = require('node:timers/promises');
 const { createUsageDiagnostics } = require('./claude-usage-diagnostics.cjs');
+const { PROVIDER_WINDOW_DESCRIPTORS } = require('./claude-window-descriptors.cjs');
 
 class ClaudeUsageAdapterError extends Error {
   /**
@@ -164,13 +165,8 @@ function sanitizeUsage(raw) {
   /** @type {RateLimits | null} */
   const rateLimits = raw.rate_limits == null ? null : {};
   if (rateLimits) {
-    for (const key of /** @type {const} */ ([
-      'five_hour',
-      'seven_day',
-      'seven_day_oauth_apps',
-      'seven_day_opus',
-      'seven_day_sonnet',
-    ])) {
+    for (const descriptor of PROVIDER_WINDOW_DESCRIPTORS) {
+      const key = /** @type {keyof Omit<RateLimits, 'model_scoped' | 'extra_usage'>} */ (descriptor.key);
       if (raw.rate_limits[key] !== undefined) rateLimits[key] = copyWindow(raw.rate_limits[key]);
     }
     if (raw.rate_limits.model_scoped !== undefined) {
