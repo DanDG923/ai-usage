@@ -810,3 +810,22 @@ test('an empty period has no price coverage to report', () => {
   assert.match(html, /Price coverage — No usage in this period/);
   assert.doesNotMatch(html, /0% All tracked categories priced/);
 });
+
+test('ActivityHeatmap cell title and aria-label match and shared-pool RunwayChart renders ceiling paths', async () => {
+  const { ActivityHeatmap } = await server.ssrLoadModule('/src/components/details/ActivityHeatmap.tsx');
+  const { RunwayChart } = await server.ssrLoadModule('/src/components/Charts.tsx');
+  const { sharedPoolDemoSnapshot } = await server.ssrLoadModule('/src/data/demo.ts');
+  const grid = Array.from({ length: 7 }, (_, day) => Array.from({ length: 24 }, (__, hour) => (day === 1 && hour === 10 ? 12.34 : 0)));
+  const heatmapHtml = render(ActivityHeatmap, { grid, currency: 'GBP', days: 30 });
+  const cells = [...heatmapHtml.matchAll(/<i class="hm-cell[^"]*" title="([^"]+)" aria-label="([^"]+)"/g)];
+  assert.equal(cells.length, 7 * 24);
+  for (const [, title, ariaLabel] of cells) assert.equal(title, ariaLabel);
+  assert.ok(cells.some(([, title]) => /Mon 10:00 · £12\.34/.test(title)));
+
+  const shared = sharedPoolDemoSnapshot();
+  const fable = providerViews(shared).find((entry) => entry.id === 'fable');
+  const schedule = { activeDays: [0, 1, 2, 3, 4, 5, 6], startHour: 8, endHour: 22 };
+  const runwayHtml = render(RunwayChart, { view: fable, schedule, size: 'full' });
+  assert.match(runwayHtml, /class="runway-cap-area"/);
+  assert.match(runwayHtml, /class="runway-cap-line"/);
+});

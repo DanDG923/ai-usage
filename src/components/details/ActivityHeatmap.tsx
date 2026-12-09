@@ -85,12 +85,13 @@ export function ActivityHeatmap({ grid, currency, days }: { grid: number[][]; cu
               {Array.from({ length: 24 }, (_, hour) => {
                 const value = row[hour] || 0;
                 const isBusiest = day === busiest.day && hour === busiest.hour;
+                const label = `${DAYS[day]} ${hourLabel(hour)} · ${money(value, currency)}`;
                 return (
                   <i
                     key={hour}
                     className={`hm-cell h${heatStep(value, max)}${isBusiest ? ' busiest' : ''}`}
-                    title={`${DAYS[day]} ${hourLabel(hour)} · ${money(value, currency)}`}
-                    aria-label={`${DAYS[day]} ${hourLabel(hour)} · ${money(value, currency)}`}
+                    title={label}
+                    aria-label={label}
                   />
                 );
               })}

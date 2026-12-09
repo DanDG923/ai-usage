@@ -252,9 +252,10 @@ function runwayLayout(view: ProviderView, schedule: Schedule, size: RunwaySize, 
   // half this line. Above 100 it cannot bind, and the plot's clip hides it.
   const pool = current.sharedPool?.status === 'applied' ? current.sharedPool : null;
   const yUnclamped = (remaining: number) => dims.top + (1 - Math.max(-5, Math.min(120, remaining)) / 100) * plotHeight;
-  const capPoints = (
-    pool ? [...pool.ceiling.observed.filter((point) => point.at < nowAt), ...pool.ceiling.expected] : []
-  )
+  const capSeries = pool
+    ? [...pool.ceiling.observed.filter((point) => point.at < nowAt), ...pool.ceiling.expected]
+    : [];
+  const capPoints = capSeries
     .filter((point) => point.at >= minAt && point.at <= maxAt)
     .map((point) => ({ at: point.at, x: x(point.at), y: yUnclamped(point.remaining), remaining: point.remaining }));
   const capLine = capPoints.length > 1 ? linePath(capPoints) : '';
@@ -289,12 +290,7 @@ function runwayLayout(view: ProviderView, schedule: Schedule, size: RunwaySize, 
     capLine,
     capArea,
     capLabel,
-    capAt: pool
-      ? (at: number) => {
-          const points = [...pool.ceiling.observed.filter((point) => point.at < nowAt), ...pool.ceiling.expected];
-          return boundedValueAt(points, at);
-        }
-      : null,
+    capAt: pool ? (at: number) => boundedValueAt(capSeries, at) : null,
     band,
     inactive,
     midnights,
