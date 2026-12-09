@@ -488,10 +488,12 @@ function localFableActivity(store, nowMs, allowance) {
   const sinceMs = Number.isFinite(resetMs) ? resetMs - WEEK_MS : nowMs - WEEK_MS;
   const since = new Date(sinceMs).toISOString();
   const through = new Date(nowMs).toISOString();
-  // Totals without GROUP BY: the query always returns exactly one row.
-  const row = /** @type {Record<'requests' | 'input_tokens' | 'cached_input_tokens' | 'cache_write_input_tokens'
-    | 'cache_write_5m_input_tokens' | 'cache_write_1h_input_tokens' | 'output_tokens' | 'reasoning_output_tokens', number>} */ (store.prepare(`
-    SELECT COUNT(*) AS requests,
+  // Every Fable version draws on the same allowance, so one grouped scan
+  // supplies both the per-model list for diagnostics and the rolled-up totals.
+  const rows = /** @type {(Record<'requests' | 'input_tokens' | 'cached_input_tokens' | 'cache_write_input_tokens'
+    | 'cache_write_5m_input_tokens' | 'cache_write_1h_input_tokens' | 'output_tokens' | 'reasoning_output_tokens', number>
+    & { model: string | null })[]} */ (store.prepare(`
+    SELECT model, COUNT(*) AS requests,
       COALESCE(SUM(input_tokens), 0) AS input_tokens,
       COALESCE(SUM(cached_input_tokens), 0) AS cached_input_tokens,
       COALESCE(SUM(cache_write_input_tokens), 0) AS cache_write_input_tokens,
@@ -502,28 +504,41 @@ function localFableActivity(store, nowMs, allowance) {
     FROM usage_events
     WHERE source_id = 'claude' AND occurred_at >= ? AND occurred_at <= ?
       AND LOWER(COALESCE(model, '')) LIKE '%fable%'
-  `).get(since, through));
-  // Every Fable version draws on the same allowance, so the totals above
-  // cover them all; the versions seen are kept for diagnostics.
-  const models = /** @type {{ model: string | null, requests: number }[]} */ (store.prepare(`
-    SELECT model, COUNT(*) AS requests FROM usage_events
-    WHERE source_id = 'claude' AND occurred_at >= ? AND occurred_at <= ?
-      AND LOWER(COALESCE(model, '')) LIKE '%fable%'
     GROUP BY model ORDER BY requests DESC, model ASC
-  `).all(since, through)).map((entry) => ({ model: String(entry.model), requests: Number(entry.requests || 0) }));
+  `).all(since, through));
+  let requests = 0;
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheWriteInputTokens = 0;
+  let cacheWrite5mInputTokens = 0;
+  let cacheWrite1hInputTokens = 0;
+  let outputTokens = 0;
+  let reasoningOutputTokens = 0;
+  const models = rows.map((entry) => {
+    const count = Number(entry.requests || 0);
+    requests += count;
+    inputTokens += Number(entry.input_tokens || 0);
+    cachedInputTokens += Number(entry.cached_input_tokens || 0);
+    cacheWriteInputTokens += Number(entry.cache_write_input_tokens || 0);
+    cacheWrite5mInputTokens += Number(entry.cache_write_5m_input_tokens || 0);
+    cacheWrite1hInputTokens += Number(entry.cache_write_1h_input_tokens || 0);
+    outputTokens += Number(entry.output_tokens || 0);
+    reasoningOutputTokens += Number(entry.reasoning_output_tokens || 0);
+    return { model: String(entry.model), requests: count };
+  });
   return {
     scope: 'this-device',
     models,
     since,
     through,
-    requests: Number(row.requests || 0),
-    inputTokens: Number(row.input_tokens || 0),
-    cachedInputTokens: Number(row.cached_input_tokens || 0),
-    cacheWriteInputTokens: Number(row.cache_write_input_tokens || 0),
-    cacheWrite5mInputTokens: Number(row.cache_write_5m_input_tokens || 0),
-    cacheWrite1hInputTokens: Number(row.cache_write_1h_input_tokens || 0),
-    outputTokens: Number(row.output_tokens || 0),
-    reasoningOutputTokens: Number(row.reasoning_output_tokens || 0),
+    requests,
+    inputTokens,
+    cachedInputTokens,
+    cacheWriteInputTokens,
+    cacheWrite5mInputTokens,
+    cacheWrite1hInputTokens,
+    outputTokens,
+    reasoningOutputTokens,
   };
 }
 

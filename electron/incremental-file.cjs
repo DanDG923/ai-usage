@@ -55,9 +55,10 @@ function readCompleteLines(filePath, startOffset, size, { chunkBytes = 1024 * 10
         while (read < length) {
           const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, length - read), startOffset + read);
           if (count === 0) break;
+          const chunk = count === buffer.length ? buffer : buffer.subarray(0, count);
           let cursor = 0;
-          for (let newline = buffer.indexOf(0x0a, cursor); newline >= 0 && newline < count; newline = buffer.indexOf(0x0a, cursor)) {
-            const part = buffer.subarray(cursor, newline);
+          for (let newline = chunk.indexOf(0x0a, cursor); newline >= 0; newline = chunk.indexOf(0x0a, cursor)) {
+            const part = chunk.subarray(cursor, newline);
             const bytes = pending.length ? Buffer.concat([...pending, part]) : part;
             const line = bytes.toString('utf8').replace(/^\uFEFF/, '').replace(/\r$/, '');
             if (line) yield line;
@@ -65,7 +66,7 @@ function readCompleteLines(filePath, startOffset, size, { chunkBytes = 1024 * 10
             cursor = newline + 1;
             consumedBytes = read + cursor;
           }
-          if (cursor < count) pending.push(Buffer.from(buffer.subarray(cursor, count)));
+          if (cursor < count) pending.push(Buffer.from(chunk.subarray(cursor)));
           read += count;
         }
       } finally {

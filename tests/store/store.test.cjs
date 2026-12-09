@@ -993,3 +993,63 @@ test('settings patches are written atomically', () => withStore((store) => {
   assert.equal(settings.theme, 'system', 'the first key of a failed patch is rolled back');
   assert.equal(settings.reservePercent, 0);
 }));
+
+test('repairSettings skips writing currencyRates when unchanged and still repairs missing or stale rows', () => withStore((store) => {
+  const sentinel = '2020-01-01T00:00:00.000Z';
+  store.db.prepare("UPDATE settings SET updated_at = ? WHERE key = 'currencyRates'").run(sentinel);
+  store.repairSettings();
+  assert.equal(
+    store.db.prepare("SELECT updated_at FROM settings WHERE key = 'currencyRates'").get().updated_at,
+    sentinel,
+    'unchanged currencyRates is not rewritten',
+  );
+  // Reopening a second store on the same database also leaves currencyRates untouched.
+  const reopened = new UsageStore(store.databasePath, store.backupDirectory);
+  try {
+    assert.equal(
+      reopened.db.prepare("SELECT updated_at FROM settings WHERE key = 'currencyRates'").get().updated_at,
+      sentinel,
+    );
+  } finally {
+    reopened.close();
+  }
+  // A deleted or desynchronised currencyRates row is still repaired.
+  store.db.prepare("DELETE FROM settings WHERE key = 'currencyRates'").run();
+  store.repairSettings();
+  assert.deepEqual(store.getSettings().currencyRates, { USD: 1, GBP: 0.736 });
+  store.db.prepare("UPDATE settings SET value_json = '0.8' WHERE key = 'usdToCurrency'").run();
+  store.repairSettings();
+  assert.deepEqual(store.getSettings().currencyRates, { USD: 1, GBP: 0.8 });
+}));
+
+test('seed runs inside one transaction and canonicaliseCodexManualRows skips work when no manual rows exist', () => withStore((store) => {
+  let transactions = 0;
+  const originalTransaction = store.transaction.bind(store);
+  store.transaction = (run) => {
+    transactions += 1;
+    return originalTransaction(run);
+  };
+  store.seed();
+  assert.equal(transactions, 1);
+
+  const sqls = [];
+  const originalPrepare = store.prepare.bind(store);
+  store.prepare = (sql) => {
+    sqls.push(sql);
+    return originalPrepare(sql);
+  };
+  store.canonicaliseCodexManualRows();
+  assert.equal(sqls.length, 1);
+  assert.match(sqls[0], /LIMIT 1/);
+
+  // When a legacy manual-weekly row exists, it is still canonicalised.
+  store.prepare = originalPrepare;
+  store.recordObservation({
+    sourceId: 'codex', bucketId: 'manual-weekly', bucketName: 'Weekly',
+    observedAt: '2026-08-29T12:00:00.000Z', resetsAt: '2026-09-05T12:00:00.000Z',
+    usedPercent: 30, remainingPercent: 70, windowMinutes: 10_080, provenance: 'manual-official',
+  });
+  store.canonicaliseCodexManualRows();
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM quota_observations WHERE bucket_id = 'manual-weekly'").get().count, 0);
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM quota_observations WHERE bucket_id = 'codex:weekly'").get().count, 1);
+}));

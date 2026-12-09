@@ -292,3 +292,31 @@ test('a CSV export waits briefly for Windows to release the file it has just wri
   assert.equal(fs.readFileSync(filePath, 'utf8'), 'occurred_at\r\n');
   assert.deepEqual(fs.readdirSync(root), ['ledger.csv']);
 });
+
+test('compactObservations skips acquiring a write transaction when there is no work to compact', () => withStore((store) => {
+  let transactions = 0;
+  const originalTransaction = store.transaction.bind(store);
+  store.transaction = (run) => {
+    transactions += 1;
+    return originalTransaction(run);
+  };
+  // Empty store: pre-check returns without entering a transaction.
+  assert.equal(store.compactObservations(NOW).removed, 0);
+  assert.equal(transactions, 0);
+
+  // Recent observations only: still nothing before cutoff, no transaction.
+  poll(store, NOW - DAY, 15, NOW + 5 * DAY);
+  assert.equal(store.compactObservations(NOW).removed, 0);
+  assert.equal(transactions, 0);
+
+  // Backfilling old observations marks dirty_at < cutoff: enters one transaction and compacts.
+  const oldDay = NOW - 84 * DAY;
+  const oldReset = NOW - 80 * DAY;
+  for (let index = 0; index < 4; index += 1) poll(store, oldDay + index * 3_600_000, index * 10, oldReset);
+  assert.equal(store.compactObservations(NOW).removed, 2);
+  assert.equal(transactions, 1);
+
+  // Repeating immediately skips the transaction again.
+  assert.equal(store.compactObservations(NOW).removed, 0);
+  assert.equal(transactions, 1);
+}));

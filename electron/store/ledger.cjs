@@ -350,6 +350,16 @@ function forgetImportedFile(store, filePath) {
   store.prepare('DELETE FROM imported_files WHERE file_path = ?').run(filePath);
 }
 
+/**
+ * @param {import('../store.cjs').Store} store
+ * @returns {IsoTime | null}
+ */
+function compactionLowerBound(store) {
+  const state = /** @type {{ through_at: IsoTime | null, dirty_at: IsoTime | null } | undefined} */ (
+    store.prepare('SELECT through_at, dirty_at FROM quota_compaction_state WHERE id = 1').get());
+  return [state?.through_at, state?.dirty_at].filter(Boolean).sort()[0] ?? null;
+}
+
 // Housekeeping after a refresh: compact old polling rows so the table stops
 // growing with the refresh interval. Manual readings are never touched.
 /**
@@ -360,10 +370,10 @@ function compactObservations(store, nowMs = Date.now()) {
   const edge = new Date(nowMs - COMPACT_AFTER_MS);
   edge.setHours(0, 0, 0, 0);
   const cutoff = iso(edge.getTime());
+  const previewLower = compactionLowerBound(store);
+  if (!previewLower || previewLower >= cutoff) return { removed: 0, cutoff };
   return store.transaction(() => {
-    const state = /** @type {{ through_at: IsoTime | null, dirty_at: IsoTime | null }} */ (
-      store.prepare('SELECT * FROM quota_compaction_state WHERE id = 1').get());
-    const lower = [state.through_at, state.dirty_at].filter(Boolean).sort()[0];
+    const lower = compactionLowerBound(store);
     if (!lower || lower >= cutoff) return { removed: 0, cutoff };
     const from = new Date(lower); from.setHours(0, 0, 0, 0);
     /** @type {Map<string, CompactionRow[]>} */
