@@ -1053,3 +1053,40 @@ test('seed runs inside one transaction and canonicaliseCodexManualRows skips wor
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM quota_observations WHERE bucket_id = 'manual-weekly'").get().count, 0);
   assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM quota_observations WHERE bucket_id = 'codex:weekly'").get().count, 1);
 }));
+
+test('calculateCost produces bit-identical totals and breakdown across standard and long-context rows', () => withStore((store) => {
+  const cases = [
+    { source_id: 'codex', model: 'gpt-6-astra', input_tokens: 172_000, cached_input_tokens: 77_333, cache_write_input_tokens: 13_579, cache_write_5m_input_tokens: 8_111, cache_write_1h_input_tokens: 5_468, output_tokens: 4_321 },
+    { source_id: 'codex', model: 'gpt-6-astra', input_tokens: 280_123, cached_input_tokens: 99_999, cache_write_input_tokens: 11_111, cache_write_5m_input_tokens: 6_111, cache_write_1h_input_tokens: 5_000, output_tokens: 9_876 },
+    { source_id: 'claude', model: 'claude-sonnet-5', input_tokens: 12_345, cached_input_tokens: 67_890, cache_write_input_tokens: 33_333, cache_write_5m_input_tokens: 20_000, cache_write_1h_input_tokens: 13_333, output_tokens: 2_222 },
+  ];
+  for (const row of cases) {
+    const price = store.resolvePrice(row.model);
+    const cachedInside = row.source_id === 'codex';
+    const regularInput = cachedInside ? Math.max(0, row.input_tokens - row.cached_input_tokens) : row.input_tokens;
+    const promptTokens = cachedInside ? row.input_tokens + row.cache_write_input_tokens : row.input_tokens + row.cache_write_input_tokens + row.cached_input_tokens;
+    const longContext = row.model === 'gpt-6-astra' && promptTokens > 272_000;
+    const inMult = longContext ? 2 : 1;
+    const outMult = longContext ? 1.5 : 1;
+    const million = 1_000_000;
+    const expectedActual = (
+      regularInput * price.input_usd_per_million * inMult
+      + row.cache_write_5m_input_tokens * price.cache_write_usd_per_million * inMult
+      + row.cache_write_1h_input_tokens * price.cache_write_1h_usd_per_million * inMult
+      + row.cached_input_tokens * price.cache_read_usd_per_million * inMult
+      + row.output_tokens * price.output_usd_per_million * outMult
+    ) / million;
+    const expectedWithout = (
+      promptTokens * price.input_usd_per_million * inMult
+      + row.output_tokens * price.output_usd_per_million * outMult
+    ) / million;
+    const actual = store.calculateCost(row);
+    assert.equal(Object.is(actual.actualUsd, expectedActual), true);
+    assert.equal(Object.is(actual.withoutCacheUsd, expectedWithout), true);
+    assert.equal(Object.is(actual.breakdownUsd.input, regularInput * price.input_usd_per_million * inMult / million), true);
+    assert.equal(Object.is(actual.breakdownUsd.cacheRead, row.cached_input_tokens * price.cache_read_usd_per_million * inMult / million), true);
+    assert.equal(Object.is(actual.breakdownUsd.cacheWrite5m, row.cache_write_5m_input_tokens * price.cache_write_usd_per_million * inMult / million), true);
+    assert.equal(Object.is(actual.breakdownUsd.cacheWrite1h, row.cache_write_1h_input_tokens * price.cache_write_1h_usd_per_million * inMult / million), true);
+    assert.equal(Object.is(actual.breakdownUsd.output, row.output_tokens * price.output_usd_per_million * outMult / million), true);
+  }
+}));

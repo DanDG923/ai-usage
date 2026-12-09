@@ -535,3 +535,50 @@ test('calibration is pure and does not depend on API prices or FX settings', () 
   assert.deepEqual(estimateTokenCapacity({ ...input, currency: 'EUR', usdToCurrency: 999,
     priceCatalog: [{ model: 'gpt-5.6-sol', input_usd_per_million: 99999 }] }), result);
 });
+
+test('zero calibration intervals return the learning no-evidence result with all pre-interval warnings preserved', () => {
+  const start = NOW - 30 * HOUR;
+  // Trigger rescaled, excludedDates, corrected, and closeResets warnings while producing 0 valid intervals.
+  const observations = [
+    observation(start, 20, { resets_at: iso(NOW + 4 * DAY) }),
+    observation(start + HOUR, 22, { resets_at: iso(NOW + 4 * DAY) }), // touches excluded day
+    observation(NOW - 4 * HOUR, 22, { resets_at: iso(NOW + 4 * DAY) }),
+    observation(NOW - 3 * HOUR, 15, { resets_at: iso(NOW + 4 * DAY) }), // correction -> excluded
+    observation(NOW - 2 * HOUR, 22, { resets_at: iso(NOW + 4 * DAY) }), // recovery -> excluded
+    observation(NOW - HOUR, 30, { resets_at: iso(NOW + 4 * DAY + 3 * HOUR) }), // close reset shift -> new cycle
+  ];
+  const excludedDay = new Date(start + HOUR).toISOString().slice(0, 10);
+  const result = estimateTokenCapacity({
+    sourceId: 'codex',
+    bucketId: 'codex:weekly',
+    observations,
+    events: [event(start + HOUR, 500_000)],
+    nowMs: NOW,
+    excludedDates: [excludedDay],
+    allowanceChanges: [{ source: 'codex', at: iso(start + 30 * 60_000), previousAllowancePercent: 50 }],
+  });
+  assert.equal(result.status, 'learning');
+  assert.equal(result.reason, 'Learning from official usage: at least three matched intervals of 5 percentage points are needed.');
+  assert.equal(result.intervals, 0);
+  assert.equal(result.cycles, 0);
+  assert.equal(result.observedPercent, 0);
+  assert.equal(result.calibratedAt, null);
+  assert.deepEqual(result.modelMix, []);
+  assert.ok(result.warnings.some((w) => /rescaled/.test(w)));
+  assert.ok(result.warnings.some((w) => /ignored date/.test(w)));
+  assert.ok(result.warnings.some((w) => /Quota corrections/.test(w)));
+  assert.ok(result.warnings.some((w) => /Reset times shifted/.test(w)));
+
+  // Ledger normalisation is short-circuited when there are zero intervals.
+  const untouched = { get occurred_at() { throw new Error('events must not be read when there are zero intervals'); } };
+  const skipped = estimateTokenCapacity({
+    sourceId: 'codex',
+    bucketId: 'codex:weekly',
+    observations,
+    events: [untouched],
+    nowMs: NOW,
+    excludedDates: [excludedDay],
+    allowanceChanges: [{ source: 'codex', at: iso(start + 30 * 60_000), previousAllowancePercent: 50 }],
+  });
+  assert.deepEqual(skipped, result);
+});

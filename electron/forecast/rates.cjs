@@ -72,8 +72,11 @@ function createRateLookup(samples) {
     if (answers.has(key)) return /** @type {number} */ (answers.get(key));
     const phaseSamples = partition(phase);
     const exact = phaseSamples.filter((sample) => sample.weekday === weekday && Math.abs(sample.hour - hour) <= RATE_NEIGHBOUR_HOURS);
-    const sameHour = phaseSamples.filter((sample) => Math.abs(sample.hour - hour) <= RATE_NEIGHBOUR_HOURS);
-    const candidates = exact.length >= MIN_WEEKDAY_HOUR_SAMPLES ? exact : sameHour.length >= MIN_HOUR_SAMPLES ? sameHour : phaseSamples;
+    let candidates = exact;
+    if (exact.length < MIN_WEEKDAY_HOUR_SAMPLES) {
+      const sameHour = phaseSamples.filter((sample) => Math.abs(sample.hour - hour) <= RATE_NEIGHBOUR_HOURS);
+      candidates = sameHour.length >= MIN_HOUR_SAMPLES ? sameHour : phaseSamples;
+    }
     const rate = contextualRate(candidates, fallbackRate);
     answers.set(key, rate);
     return rate;
