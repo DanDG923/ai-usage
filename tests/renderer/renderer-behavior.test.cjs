@@ -829,3 +829,55 @@ test('ActivityHeatmap cell title and aria-label match and shared-pool RunwayChar
   assert.match(runwayHtml, /class="runway-cap-area"/);
   assert.match(runwayHtml, /class="runway-cap-line"/);
 });
+
+test('dashboard-store display clock pauses while document.hidden and runs an immediate catch-up tick when shown', async (t) => {
+  const { createDashboardStore } = await server.ssrLoadModule('/src/app/dashboard-store.ts');
+  const startMs = Date.parse(demoSnapshot.generatedAt);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: startMs });
+  const listeners = new Map();
+  const fakeDocument = {
+    hidden: false,
+    addEventListener: (event, fn) => listeners.set(event, fn),
+    removeEventListener: (event, fn) => { if (listeners.get(event) === fn) listeners.delete(event); },
+  };
+  const previousDocument = globalThis.document;
+  globalThis.document = fakeDocument;
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+
+  const store = createDashboardStore({ period: 30 });
+  const snapshot = structuredClone(demoSnapshot);
+  store.commit(snapshot);
+  const stop = store.runClock();
+  t.after(stop);
+
+  let changes = 0;
+  const unsub = store.subscribe(() => { changes += 1; });
+  t.after(unsub);
+
+  // Visible: ticks normally after 60 s.
+  t.mock.timers.tick(60_000);
+  assert.equal(changes, 1);
+  assert.equal(store.get().snapshot.clockAt, new Date(startMs + 60_000).toISOString());
+
+  // Hidden: no ticks fire even across several minutes.
+  fakeDocument.hidden = true;
+  listeners.get('visibilitychange')();
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(changes, 1, 'no clock ticks while hidden');
+
+  // Visible again: immediate catch-up tick updates clockAt and resumes periodic ticks.
+  fakeDocument.hidden = false;
+  listeners.get('visibilitychange')();
+  assert.equal(changes, 2);
+  assert.equal(store.get().snapshot.clockAt, new Date(startMs + 6 * 60_000).toISOString());
+
+  t.mock.timers.tick(60_000);
+  assert.equal(changes, 3);
+  assert.equal(store.get().snapshot.clockAt, new Date(startMs + 7 * 60_000).toISOString());
+
+  stop();
+  assert.equal(listeners.has('visibilitychange'), false);
+});
