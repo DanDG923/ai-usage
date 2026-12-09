@@ -22,19 +22,30 @@ function instantFormatter(timezone: string) {
   return formatter;
 }
 
+const localDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function localDateTimeFormatter(timezone: string) {
+  let formatter = localDateTimeFormatters.get(timezone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(LOCALE, {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    localDateTimeFormatters.set(timezone, formatter);
+  }
+  return formatter;
+}
+
 // The datetime-local input speaks wall-clock time; the setting stores an
 // instant. The renderer runs in the system zone the snapshot reports, so the
 // input's own parsing turns one into the other.
 function localDateTime(timezone: string, at = new Date()) {
-  const parts = new Intl.DateTimeFormat(LOCALE, {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(at);
+  const parts = localDateTimeFormatter(timezone).formatToParts(at);
   const part = (type: string) => parts.find((item) => item.type === type)?.value;
   return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`;
 }

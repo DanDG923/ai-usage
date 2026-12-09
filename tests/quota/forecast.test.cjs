@@ -852,3 +852,49 @@ test('every reading the provider supplied is learned at full weight; an estimate
     assert.ok(weightOf(provenance) < full, `${provenance} counts for less than a provider reading`);
   }
 });
+
+test('createRateLookup returns bit-identical rates across exact, sameHour, and phase fallback tiers', () => {
+  const { createRateLookup } = require('../../electron/forecast/rates.cjs');
+  const { weightedMean } = require('../../electron/forecast/maths.cjs');
+  const { MIN_HOUR_SAMPLES, MIN_WEEKDAY_HOUR_SAMPLES, RATE_NEIGHBOUR_HOURS } = require('../../electron/forecast/tuning.cjs');
+  const make = (weekday, hour, rate, weight = 1, coveredHours = 1, influence = 1, phase = 'active') => ({
+    weekday, hour, rate, weight, coveredHours, influence, phase, rateEligible: true,
+  });
+  const samples = [
+    // Monday 10:00 has >= MIN_WEEKDAY_HOUR_SAMPLES exact matches.
+    ...Array.from({ length: MIN_WEEKDAY_HOUR_SAMPLES }, (_, i) => make(1, 10, 2.0 + i * 0.3, 1 + i * 0.2, 0.8 + i * 0.1, 0.9)),
+    // Tuesday 14:00 has < MIN_WEEKDAY_HOUR_SAMPLES exact, but >= MIN_HOUR_SAMPLES sameHour across weekdays.
+    make(2, 14, 4.5, 1.1, 1.0, 0.85),
+    ...Array.from({ length: MIN_HOUR_SAMPLES }, (_, i) => make((i % 5) + 3, 14, 3.1 + i * 0.2, 0.9, 1.2, 1.0)),
+    // Wednesday 20:00 has neither exact nor sameHour enough -> phaseSamples fallback.
+    make(3, 20, 7.2, 0.5, 0.5, 0.75),
+    // Off-schedule samples are isolated by phase.
+    make(1, 10, 99.0, 1, 1, 1, 'off-schedule'),
+  ];
+  const reference = (date, fallbackRate, phase) => {
+    const weekday = date.getDay();
+    const hour = date.getHours();
+    const phaseSamples = samples.filter((s) => s.phase === phase && s.rateEligible !== false);
+    const exact = phaseSamples.filter((s) => s.weekday === weekday && Math.abs(s.hour - hour) <= RATE_NEIGHBOUR_HOURS);
+    const sameHour = phaseSamples.filter((s) => Math.abs(s.hour - hour) <= RATE_NEIGHBOUR_HOURS);
+    const candidates = exact.length >= MIN_WEEKDAY_HOUR_SAMPLES ? exact : sameHour.length >= MIN_HOUR_SAMPLES ? sameHour : phaseSamples;
+    if (!candidates.length) return fallbackRate;
+    const entries = candidates.map((s) => ({ value: s.rate, weight: s.weight * s.coveredHours, influence: s.influence ?? 1 }));
+    const retained = entries.reduce((sum, e) => sum + e.weight, 0);
+    const original = entries.reduce((sum, e) => sum + e.weight / e.influence, 0);
+    const influence = original > 0 ? retained / original : 1;
+    return weightedMean(entries) * influence + fallbackRate * (1 - influence);
+  };
+  const lookup = createRateLookup(samples);
+  // 2026-09-07 is Monday (day 1), 2026-09-08 is Tuesday (day 2), 2026-09-09 is Wednesday (day 3).
+  for (const date of [
+    new Date(2026, 8, 7, 10, 0),
+    new Date(2026, 8, 8, 14, 0),
+    new Date(2026, 8, 9, 20, 0),
+    new Date(2026, 8, 7, 10, 0), // cached repeat
+  ]) {
+    for (const phase of ['active', 'off-schedule']) {
+      assert.equal(Object.is(lookup(date, 0.35, phase), reference(date, 0.35, phase)), true);
+    }
+  }
+});

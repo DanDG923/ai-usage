@@ -115,3 +115,23 @@ test('a rejected Codex quota window does not discard valid token records or stal
     else process.env.USERPROFILE = previousProfile;
   }
 });
+
+test('readCompleteLines handles multi-chunk BOM, CRLF, and short trailing chunks with torn lines', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-chunk-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'chunked.jsonl');
+  // First 16 bytes end with \n; the final short chunk has no \n (torn line) so
+  // stale newlines in the tail of the reused 16-byte buffer must not match.
+  const content = '\uFEFF{"a":1}\r\n{"bb":2}\n{"tail":';
+  fs.writeFileSync(file, content, 'utf8');
+  const size = fs.statSync(file).size;
+  const expectedConsumed = Buffer.byteLength('\uFEFF{"a":1}\r\n{"bb":2}\n', 'utf8');
+
+  const eager = readCompleteLines(file, 0, size, { chunkBytes: 16 });
+  assert.deepEqual(eager.lines, ['{"a":1}', '{"bb":2}']);
+  assert.equal(eager.consumedBytes, expectedConsumed);
+
+  const streamed = readCompleteLines(file, 0, size, { chunkBytes: 16, streaming: true });
+  assert.deepEqual([...streamed.lines], ['{"a":1}', '{"bb":2}']);
+  assert.equal(streamed.consumedBytes, expectedConsumed);
+});

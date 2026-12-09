@@ -22,8 +22,10 @@ export function isActiveAt(ms: number, schedule: Schedule) {
 
 function nextLocalHour(ms: number) {
   const date = new Date(ms);
-  date.setMinutes(60, 0, 0);
-  return date.getTime();
+  // Match electron/forecast/calendar.cjs: advance elapsed time to the next
+  // local hour boundary so repeated DST fallback hours are visited instead
+  // of skipped by Date.setMinutes(60, 0, 0).
+  return ms + 3_600_000 - date.getMinutes() * 60_000 - date.getSeconds() * 1_000 - date.getMilliseconds();
 }
 
 /** Active hours in [startMs, endMs), stepping local hour boundaries like the forecast engine. */

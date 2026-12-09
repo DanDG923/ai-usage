@@ -203,12 +203,6 @@ const LONG_CONTEXT_PRICING = new Map(
 const LONG_CONTEXT_THRESHOLDS = [...new Set([...LONG_CONTEXT_PRICING.values()].map((rule) => rule.threshold))]
   .sort((a, b) => a - b);
 
-// Legacy tuple form kept for callers that only need the rate vectors.
-/** @type {[string, number, number, number, number, number][]} */
-const PRICE_ROWS = BUILT_IN_PRICES.map((entry) => [
-  entry.model, entry.input, entry.cacheWrite, entry.cacheWrite1h, entry.cacheRead, entry.output,
-]);
-
 // How many thresholds a request's prompt is over, as calculateCost's
 // contextTier. Queries that sum requests group by it, so no sum mixes requests
 // either side of the threshold their model is priced by.
@@ -463,29 +457,28 @@ function calculateCost(store, row) {
     : promptTokens > rule.threshold);
   const inputMultiplier = rule && longContext ? rule.input : 1;
   const outputMultiplier = rule && longContext ? rule.output : 1;
-  const actualUsd = (
-    regularInput * price.input_usd_per_million * inputMultiplier
-    + cacheWrite5m * price.cache_write_usd_per_million * inputMultiplier
-    + cacheWrite1h * price.cache_write_1h_usd_per_million * inputMultiplier
-    + Number(row.cached_input_tokens || 0) * price.cache_read_usd_per_million * inputMultiplier
-    + output * price.output_usd_per_million * outputMultiplier
-  ) / million;
+  const inputCost = regularInput * price.input_usd_per_million * inputMultiplier;
+  const cacheWrite5mCost = cacheWrite5m * price.cache_write_usd_per_million * inputMultiplier;
+  const cacheWrite1hCost = cacheWrite1h * price.cache_write_1h_usd_per_million * inputMultiplier;
+  const cacheReadCost = Number(row.cached_input_tokens || 0) * price.cache_read_usd_per_million * inputMultiplier;
+  const outputCost = output * price.output_usd_per_million * outputMultiplier;
+  const actualUsd = (inputCost + cacheWrite5mCost + cacheWrite1hCost + cacheReadCost + outputCost) / million;
   const withoutCacheUsd = (
     promptTokens * price.input_usd_per_million * inputMultiplier
-    + output * price.output_usd_per_million * outputMultiplier
+    + outputCost
   ) / million;
   const breakdownUsd = {
-    input: regularInput * price.input_usd_per_million * inputMultiplier / million,
-    cacheRead: Number(row.cached_input_tokens || 0) * price.cache_read_usd_per_million * inputMultiplier / million,
-    cacheWrite5m: cacheWrite5m * price.cache_write_usd_per_million * inputMultiplier / million,
-    cacheWrite1h: cacheWrite1h * price.cache_write_1h_usd_per_million * inputMultiplier / million,
-    output: output * price.output_usd_per_million * outputMultiplier / million,
+    input: inputCost / million,
+    cacheRead: cacheReadCost / million,
+    cacheWrite5m: cacheWrite5mCost / million,
+    cacheWrite1h: cacheWrite1hCost / million,
+    output: outputCost / million,
   };
   return { actualUsd, withoutCacheUsd, covered: true, longContext, breakdownUsd };
 }
 
 module.exports = {
   BUILT_IN_PRICES, BUILT_IN_PRICE_BY_MODEL, contextTierSql, CONTEXT_TIER_SQL, priceModelName, priceEffectiveFrom,
-  priceSourceUrl, PRICE_ROWS, withPriceCache, resolvePrice, lookupPrice, getPriceCatalog, updatePrice, resetPrice,
+  priceSourceUrl, withPriceCache, resolvePrice, lookupPrice, getPriceCatalog, updatePrice, resetPrice,
   calculateCost,
 };

@@ -7,7 +7,7 @@
 const path = require('node:path');
 const { UsageStore, DEFAULT_SETTINGS } = require('../store.cjs');
 const { readStartupPreferences } = require('../startup-preferences.cjs');
-const { helperPaths, installClaudeHelper, isClaudeHelperInstalled, readClaudeSettings, uninstallClaudeHelper } = require('../claude-collector.cjs');
+const { helperPaths, installClaudeHelper, isClaudeHelperInstalled, readClaudeSettings, uninstallClaudeHelper } = require('../claude-helper.cjs');
 const { createClaudeCodeMod } = require('../claude-code-mod.cjs');
 const { createClaudeSetup } = require('../claude-setup.cjs');
 const { createMaintenanceHost } = require('../maintenance-host.cjs');
@@ -80,6 +80,8 @@ function createLifecycleModule(main) {
     main.timers.clearInterval(main.refresh.refreshTimer ?? undefined);
     main.timers.clearTimeout(main.tray.snoozeTimer);
     main.timers.clearTimeout(main.refresh.resumeTimer);
+    main.timers.clearTimeout(main.refresh.launchTimer);
+    main.refresh.launchTimer = undefined;
     main.refresh.refreshTimer = null;
     main.updateChecker?.stop();
     try { main.collectors?.stop(); } catch { /* Already gone. */ }
@@ -138,6 +140,7 @@ function createLifecycleModule(main) {
       if (lifecycle.quitRequestedDuringUpdate) { app.quit(); throw Object.assign(new Error("Update cancelled while quitting."), { code: "UPDATE_BACKUP_FAILED" }); }
       main.collectors = main.refresh.createCollectors();
       lifecycle.applySettingsEffects();
+      main.tray.scheduleSnoozeEnd();
       main.claudeCodeMod?.start();
       throw Object.assign(new Error('Update safety backup failed.'), { code: 'UPDATE_BACKUP_FAILED' });
     }
@@ -195,6 +198,11 @@ function createLifecycleModule(main) {
   // Everything that runs at launch, in order. Nothing above has a side effect
   // until this is called.
   function start() {
+    const isPrimaryInstance = registerSingleInstance(app, () => {
+      main.dashboard.deferredWindowReveal.request();
+    });
+    if (!isPrimaryInstance) return;
+
     // With hardware acceleration Chromium's GPU process keeps roughly 200 MiB of
     // private memory after the dashboard has been drawn once, even with the window
     // released to the tray; software rendering keeps it near 30 MiB. Chromium only
@@ -216,110 +224,104 @@ function createLifecycleModule(main) {
       main.logs.log(`Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`);
     });
 
-    const isPrimaryInstance = registerSingleInstance(app, () => {
-      main.dashboard.deferredWindowReveal.request();
+    void initializeWithVisibleFailure({
+      initialize: async () => {
+        await app.whenReady();
+        const testRoot = main.process.env.AI_USAGE_TEST_ROOT;
+        const { databasePath, backupDirectory } = main.paths.storagePaths();
+        main.store = new UsageStore(databasePath, backupDirectory);
+        main.maintenance = createMaintenanceHost({ databasePath, backupDirectory });
+        main.claudeSetup = createClaudeSetup({
+          statePath: path.join(testRoot || app.getPath('userData'), 'claude-setup.json'),
+          installHelper: () => installClaudeHelper(main.paths.getInboxPath()),
+          uninstallHelper: uninstallClaudeHelper,
+          helperInstalled: isClaudeHelperInstalled,
+          environment: main.launchEnvironment,
+          log: main.logs.log,
+        });
+        main.claudeCodeMod = createClaudeCodeMod({
+          root: main.paths.claudeCodeRoot(),
+          sourceDirectory: path.join(ELECTRON_DIR, '..', 'claude-code-mod'),
+          readClaudeSettings: () => readClaudeSettings(helperPaths().settingsPath),
+          appVersion: app.getVersion(),
+          environment: main.launchEnvironment,
+          onRequest: main.refresh.answerClaudeCodeRequest,
+          onReading: main.refresh.importClaudeCodeReading,
+          getSnapshot: () => lifecycle.storageClosing() ? null : main.store.getTraySnapshot(Date.now()),
+          log: main.logs.log,
+        });
+        main.collectors = main.refresh.createCollectors();
+        main.alerts.notificationState = main.alerts.loadNotificationState();
+        main.updateChecker = createUpdateChecker({
+          autoUpdater: lifecycle.loadAutoUpdater,
+          enabled: () => Boolean(main.store.getSettings().autoUpdate),
+          isPackaged: app.isPackaged,
+          pkg: main.pkg,
+          beforeInstall: lifecycle.prepareUpdateInstall,
+          onInstallError: lifecycle.recoverFromUpdateInstallFailure,
+          launchInstaller: (options) => launchInstaller({ ...options, environment: main.launchEnvironment }),
+          quitForInstall: () => app.quit(),
+          installDirectoryWritable,
+          onStatus: main.alerts.publishUpdateStatus,
+          onLog: main.logs.updateLog,
+        });
+        main.logs.updateLog(`Application started: version ${app.getVersion()}${app.isPackaged ? '' : ' (development)'}.`);
+        // The renderer is local, offline content: it needs no notification,
+        // media, geolocation or other web permissions, so none are granted.
+        session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+        session.defaultSession.setPermissionCheckHandler(() => false);
+        app.on('web-contents-created', (_event, contents) => main.ipc.hardenWebContents(contents));
+        main.ipc.registerIpc();
+        main.dashboard.applyTheme(main.store.getSettings().theme);
+        if (!main.process.argv.includes('--hidden')) main.dashboard.showMainWindow();
+        main.tray.createTray();
+        main.claudeCodeMod.start();
+        main.tray.updateTray(main.snapshots.currentView());
+        if (main.store.recoveredFrom) {
+          main.logs.log(`Storage: unreadable database moved to ${main.store.recoveredFrom}.`);
+          void dialog.showMessageBox({
+            type: 'warning',
+            title: 'AI Usage started with an empty database',
+            message: 'The local database could not be read, so it was set aside and a new one was created.',
+            detail: `The unreadable file was moved to:\n${main.store.recoveredFrom}\n\nRestore your latest backup from Settings to bring the history back.`,
+          });
+        }
+        nativeTheme.on('updated', () => {
+          main.dashboard.applyWindowChrome();
+          main.tray.applyFlyoutChrome();
+        });
+        main.dashboard.deferredWindowReveal.markReady();
+        main.refresh.scheduleLaunchRefresh();
+        lifecycle.applySettingsEffects();
+        powerMonitor.on('resume', main.refresh.onResume);
+      },
+      onFailure: (/** @type {unknown} */ error) => {
+        main.dashboard.showFatalError('AI Usage could not start', 'Startup did not complete.', error);
+      },
     });
 
-    if (isPrimaryInstance) {
-      void initializeWithVisibleFailure({
-        initialize: async () => {
-          await app.whenReady();
-          const testRoot = main.process.env.AI_USAGE_TEST_ROOT;
-          const { databasePath, backupDirectory } = main.paths.storagePaths();
-          main.store = new UsageStore(databasePath, backupDirectory);
-          main.maintenance = createMaintenanceHost({ databasePath, backupDirectory });
-          main.claudeSetup = createClaudeSetup({
-            statePath: path.join(testRoot || app.getPath('userData'), 'claude-setup.json'),
-            installHelper: () => installClaudeHelper(main.paths.getInboxPath()),
-            uninstallHelper: uninstallClaudeHelper,
-            helperInstalled: isClaudeHelperInstalled,
-            environment: main.launchEnvironment,
-            log: main.logs.log,
-          });
-          main.claudeCodeMod = createClaudeCodeMod({
-            root: main.paths.claudeCodeRoot(),
-            sourceDirectory: path.join(ELECTRON_DIR, '..', 'claude-code-mod'),
-            readClaudeSettings: () => readClaudeSettings(helperPaths().settingsPath),
-            appVersion: app.getVersion(),
-            environment: main.launchEnvironment,
-            onRequest: main.refresh.answerClaudeCodeRequest,
-            onReading: main.refresh.importClaudeCodeReading,
-            getSnapshot: () => lifecycle.storageClosing() ? null : main.store.getTraySnapshot(Date.now()),
-            log: main.logs.log,
-          });
-          main.collectors = main.refresh.createCollectors();
-          main.alerts.notificationState = main.alerts.loadNotificationState();
-          main.updateChecker = createUpdateChecker({
-            autoUpdater: lifecycle.loadAutoUpdater,
-            enabled: () => Boolean(main.store.getSettings().autoUpdate),
-            isPackaged: app.isPackaged,
-            pkg: main.pkg,
-            beforeInstall: lifecycle.prepareUpdateInstall,
-            onInstallError: lifecycle.recoverFromUpdateInstallFailure,
-            launchInstaller: (options) => launchInstaller({ ...options, environment: main.launchEnvironment }),
-            quitForInstall: () => app.quit(),
-            installDirectoryWritable,
-            onStatus: main.alerts.publishUpdateStatus,
-            onLog: main.logs.updateLog,
-          });
-          main.logs.updateLog(`Application started: version ${app.getVersion()}${app.isPackaged ? '' : ' (development)'}.`);
-          // The renderer is local, offline content: it needs no notification,
-          // media, geolocation or other web permissions, so none are granted.
-          session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-          session.defaultSession.setPermissionCheckHandler(() => false);
-          app.on('web-contents-created', (_event, contents) => main.ipc.hardenWebContents(contents));
-          main.ipc.registerIpc();
-          main.dashboard.applyTheme(main.store.getSettings().theme);
-          if (!main.process.argv.includes('--hidden')) main.dashboard.showMainWindow();
-          main.tray.createTray();
-          main.claudeCodeMod.start();
-          main.tray.updateTray(main.snapshots.currentView());
-          if (main.store.recoveredFrom) {
-            main.logs.log(`Storage: unreadable database moved to ${main.store.recoveredFrom}.`);
-            void dialog.showMessageBox({
-              type: 'warning',
-              title: 'AI Usage started with an empty database',
-              message: 'The local database could not be read, so it was set aside and a new one was created.',
-              detail: `The unreadable file was moved to:\n${main.store.recoveredFrom}\n\nRestore your latest backup from Settings to bring the history back.`,
-            });
-          }
-          nativeTheme.on('updated', () => {
-            main.dashboard.applyWindowChrome();
-            main.tray.applyFlyoutChrome();
-          });
-          main.dashboard.deferredWindowReveal.markReady();
-          main.refresh.scheduleLaunchRefresh();
-          lifecycle.applySettingsEffects();
-          powerMonitor.on('resume', main.refresh.onResume);
-        },
-        onFailure: (/** @type {unknown} */ error) => {
-          main.dashboard.showFatalError('AI Usage could not start', 'Startup did not complete.', error);
-        },
-      });
-
-      app.on('activate', () => main.dashboard.deferredWindowReveal.request());
-      app.on('window-all-closed', () => {
-        // The dashboard remains available from the tray on Windows.
-      });
-      app.on('before-quit', (event) => {
-        if (lifecycle.shutdownComplete) return;
-        event.preventDefault();
-        if (lifecycle.preparingUpdate) { lifecycle.quitRequestedDuringUpdate = true; return; }
-        if (lifecycle.shutdownPromise) return;
-        lifecycle.stopForShutdown();
-        // Cancel provider calls, then drain database jobs and close the maintenance
-        // connection gracefully. A running backup or restore must finish before
-        // Electron tears down its worker and the main SQLite handle.
-        // Electron does not raise before-quit for a Windows shutdown or sign-out;
-        // this bounds the tray Quit and an app-initiated quit only.
-        void settleWithin(lifecycle.closeStorage(), SHUTDOWN_TIMEOUT_MS, 'Storage did not close in time; quitting anyway.')
-          .catch((error) => main.logs.log(`Shutdown: ${error.message}`))
-          .finally(() => {
-            lifecycle.shutdownComplete = true;
-            app.quit();
-          });
-      });
-    }
+    app.on('activate', () => main.dashboard.deferredWindowReveal.request());
+    app.on('window-all-closed', () => {
+      // The dashboard remains available from the tray on Windows.
+    });
+    app.on('before-quit', (event) => {
+      if (lifecycle.shutdownComplete) return;
+      event.preventDefault();
+      if (lifecycle.preparingUpdate) { lifecycle.quitRequestedDuringUpdate = true; return; }
+      if (lifecycle.shutdownPromise) return;
+      lifecycle.stopForShutdown();
+      // Cancel provider calls, then drain database jobs and close the maintenance
+      // connection gracefully. A running backup or restore must finish before
+      // Electron tears down its worker and the main SQLite handle.
+      // Electron does not raise before-quit for a Windows shutdown or sign-out;
+      // this bounds the tray Quit and an app-initiated quit only.
+      void settleWithin(lifecycle.closeStorage(), SHUTDOWN_TIMEOUT_MS, 'Storage did not close in time; quitting anyway.')
+        .catch((error) => main.logs.log(`Shutdown: ${error.message}`))
+        .finally(() => {
+          lifecycle.shutdownComplete = true;
+          app.quit();
+        });
+    });
   }
 
   return lifecycle;

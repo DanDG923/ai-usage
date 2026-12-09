@@ -506,3 +506,45 @@ test('caller cancellation aborts and closes a pending control-only query', HANG_
   assert.equal(returnCalls, 1);
   assert.equal(querySignal.aborted, true);
 });
+
+test('sanitizeUsage accepts every PROVIDER_WINDOW_DESCRIPTORS key, preserves nulls, and drops unknown keys', async () => {
+  const { PROVIDER_WINDOW_DESCRIPTORS } = require('../../electron/claude-window-descriptors.cjs');
+  const rateLimits = {
+    unexpected_window: { utilization: 50, resets_at: '2026-09-03T08:00:00.000Z' },
+    model_scoped: [{ display_name: 'Fable', utilization: 42, resets_at: '2026-09-03T08:00:00.000Z', extra: 'drop-me' }],
+  };
+  const expected = {
+    model_scoped: [{ display_name: 'Fable', utilization: 42, resets_at: '2026-09-03T08:00:00.000Z' }],
+  };
+  PROVIDER_WINDOW_DESCRIPTORS.forEach(({ key }, index) => {
+    if (index % 2 === 0) {
+      rateLimits[key] = { utilization: 10 + index, resets_at: '2026-09-03T08:00:00.000Z', extra: 'drop-me' };
+      expected[key] = { utilization: 10 + index, resets_at: '2026-09-03T08:00:00.000Z' };
+    } else {
+      rateLimits[key] = null;
+      expected[key] = null;
+    }
+  });
+  const usagePort = createClaudeAgentSdkUsagePort({
+    findClaudeBinary: () => FIXTURE_CLAUDE,
+    loadSdk: async () => ({
+      query(params) {
+        return {
+          initializationResult: async () => ({}),
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+            subscription_type: 'max',
+            rate_limits_available: true,
+            rate_limits: rateLimits,
+          }),
+          async return() {
+            params.options.stderr('[DEBUG] fetchUtilization: 200 after 1 attempt(s)\n');
+            return { done: true };
+          },
+        };
+      },
+    }),
+  });
+  const result = await usagePort.read();
+  assert.deepEqual(result.rate_limits, expected);
+  assert.equal('unexpected_window' in result.rate_limits, false);
+});

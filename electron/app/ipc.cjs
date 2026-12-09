@@ -3,7 +3,7 @@
 // The bridge to the two renderers: which frame may call it, the count of
 // requests in flight, and the hardening every web contents receives.
 
-const { installClaudeHelper, uninstallClaudeHelper } = require('../claude-collector.cjs');
+const { installClaudeHelper, uninstallClaudeHelper } = require('../claude-helper.cjs');
 const { REFRESH_TRIGGERS, refreshOptionsFor } = require('../refresh-policy.cjs');
 const { buildSummaryText } = require('../notifications.cjs');
 const { flyoutPayload, normalizeNavigationTarget } = require('../flyout.cjs');
@@ -88,8 +88,15 @@ function createIpcModule(main) {
     // The same collection the tray menu starts; its publish also reaches the
     // flyout as flyout:updated, and the reply carries the result for this click.
     ipc.handleFlyoutIpc('flyout:refresh', async () => {
-      await main.refresh.refreshAll(refreshOptionsFor(REFRESH_TRIGGERS.FLYOUT_REFRESH));
-      return main.tray.flyoutSnapshot();
+      /** @type {import('../../src/types').FlyoutSnapshot | null} */
+      let published = null;
+      const release = main.tray.captureNextFlyout((payload) => { published = payload; });
+      try {
+        await main.refresh.refreshAll(refreshOptionsFor(REFRESH_TRIGGERS.FLYOUT_REFRESH));
+      } finally {
+        release();
+      }
+      return (published && main.store && !main.lifecycle.storageClosing()) ? published : main.tray.flyoutSnapshot();
     });
     ipc.handleFlyoutIpc('flyout:open-dashboard', (_event, value) => {
       const target = normalizeNavigationTarget(value === undefined ? { tab: 'overview' } : value);

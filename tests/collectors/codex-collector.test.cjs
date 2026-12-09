@@ -663,3 +663,81 @@ test('a missing Codex executable beside a failed local scan is still an error', 
   assert.equal(source.status, 'error');
   assert.match(source.status_detail, /^Codex executable was not found\. Codex local session scan failed: session file was rotated$/);
 });
+
+test('collectFromAppServer batches daily usage in one transaction and preserves partial-success on a bad bucket', async (t) => {
+  const store = temporaryStore(t);
+  let transactions = 0;
+  const originalTransaction = store.transaction.bind(store);
+  store.transaction = (run) => {
+    transactions += 1;
+    return originalTransaction(run);
+  };
+  const makeClient = (dailyUsageBuckets) => ({
+    async request(method) {
+      if (method === 'initialize') return {};
+      if (method === 'account/rateLimits/read') {
+        return {
+          rateLimits: {
+            limitId: 'codex',
+            primary: {
+              usedPercent: 25,
+              windowDurationMins: 10_080,
+              resetsAt: Math.floor((Date.now() + 4 * 86_400_000) / 1000),
+            },
+          },
+        };
+      }
+      if (method === 'account/usage/read') return { dailyUsageBuckets };
+      throw new Error(`Unexpected method: ${method}`);
+    },
+    notify() {},
+    close() {},
+  });
+
+  const partial = await collectFromAppServer(store, 'codex.exe', {
+    clientFactory: () => makeClient([
+      { startDate: '2026-08-27', tokens: 1_000 },
+      { startDate: '2026-02-30', tokens: 2_000 },
+      { startDate: '2026-08-29', tokens: 3_000 },
+    ]),
+  });
+  assert.equal(transactions, 2, 'one transaction for rate limits, one for daily usage');
+  assert.equal(partial.observations, 1);
+  assert.equal(partial.dailyBuckets, 1);
+  assert.equal(partial.usageWarning, 'Codex daily usage could not be read.');
+  assert.deepEqual(
+    store.db.prepare('SELECT usage_date, tokens FROM account_daily_usage ORDER BY usage_date').all().map((row) => ({ ...row })),
+    [{ usage_date: '2026-08-27', tokens: 1_000 }],
+  );
+
+  // A coded SQLite failure rolls back the daily batch without discarding rate limits.
+  const store2 = temporaryStore(t);
+  const originalUpsert = store2.upsertDailyUsage.bind(store2);
+  let calls = 0;
+  store2.upsertDailyUsage = (sourceId, date, tokens) => {
+    calls += 1;
+    if (calls === 2) throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR' });
+    return originalUpsert(sourceId, date, tokens);
+  };
+  const failed = await collectFromAppServer(store2, 'codex.exe', {
+    clientFactory: () => makeClient([
+      { startDate: '2026-08-27', tokens: 1_000 },
+      { startDate: '2026-08-28', tokens: 2_000 },
+    ]),
+  });
+  assert.equal(failed.observations, 1);
+  assert.equal(failed.dailyBuckets, 0);
+  assert.equal(failed.usageWarning, 'Codex daily usage could not be read.');
+  assert.equal(store2.db.prepare('SELECT COUNT(*) AS count FROM account_daily_usage').get().count, 0);
+
+  // No daily buckets takes no daily-usage write lock.
+  transactions = 0;
+  const none = await collectFromAppServer(store, 'codex.exe', { clientFactory: () => makeClient([]) });
+  assert.equal(transactions, 1, 'only the rate-limit transaction runs');
+  assert.equal(none.dailyBuckets, 0);
+  assert.equal(none.usageWarning, null);
+  // A malformed, non-iterable list still reports the warning as before.
+  const malformed = await collectFromAppServer(store, 'codex.exe', { clientFactory: () => makeClient({ bogus: true }) });
+  assert.equal(malformed.dailyBuckets, 0);
+  assert.equal(malformed.usageWarning, 'Codex daily usage could not be read.');
+});

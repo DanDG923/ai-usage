@@ -316,10 +316,23 @@ async function collectFromAppServer(store, binary, {
     let usageWarning = null;
     try {
       const usage = await client.request('account/usage/read');
-      for (const bucket of usage?.dailyUsageBuckets || []) {
-        store.upsertDailyUsage(CODEX.id, bucket.startDate, bucket.tokens);
-        dailyBuckets += 1;
-      }
+      const dailyUsage = usage?.dailyUsageBuckets || [];
+      let written = 0;
+      // No buckets, no write lock. Anything that is not an empty array still
+      // goes through the loop, which throws for a non-iterable as before.
+      if (!Array.isArray(dailyUsage) || dailyUsage.length) store.transaction(() => {
+        for (const bucket of dailyUsage) {
+          try {
+            store.upsertDailyUsage(CODEX.id, bucket.startDate, bucket.tokens);
+            written += 1;
+          } catch (error) {
+            if (errorCode(error)) throw error;
+            usageWarning = 'Codex daily usage could not be read.';
+            break;
+          }
+        }
+      });
+      dailyBuckets = written;
     } catch {
       usageWarning = 'Codex daily usage could not be read.';
     }

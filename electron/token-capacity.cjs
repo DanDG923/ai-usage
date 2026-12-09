@@ -392,6 +392,10 @@ function estimateTokenCapacity({ sourceId, bucketId, observations = [], events =
   if (excludedCount) result.warnings.push('Intervals touching an ignored date were excluded from calibration.');
   if (corrected) result.warnings.push('Quota corrections and their recovery intervals were excluded.');
   if (closeResets) result.warnings.push('Reset times shifted within a day; confidence remains limited.');
+  if (!intervals.length) {
+    result.reason = 'Learning from official usage: at least three matched intervals of 5 percentage points are needed.';
+    return result;
+  }
 
   const ledger = (Array.isArray(events) ? events : []).map((row) => normalizeEvent(row, scope, nowMs))
     .filter(present).sort((a, b) => a.at - b.at);

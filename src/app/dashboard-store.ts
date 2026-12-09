@@ -74,19 +74,20 @@ export function createDashboardStore({
   let clockRunning = false;
   let clockTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const isHidden = () => typeof document !== 'undefined' && document.hidden;
+
+  const tickClock = () => {
+    if (state.snapshot) set({ snapshot: snapshotAtTime(state.snapshot, Date.now()) });
+  };
+
   // Re-evaluate evidence and expiry locally even while collection is offline:
   // wake at the first reset (or the next minute) and advance the clock,
   // without changing the data revision.
   const armClock = () => {
     clearTimeout(clockTimer);
     clockTimer = undefined;
-    if (!clockRunning || !state.snapshot) return;
-    clockTimer = setTimeout(
-      () => {
-        if (state.snapshot) set({ snapshot: snapshotAtTime(state.snapshot, Date.now()) });
-      },
-      clockDelayMs(state.snapshot, Date.now()),
-    );
+    if (!clockRunning || !state.snapshot || isHidden()) return;
+    clockTimer = setTimeout(tickClock, clockDelayMs(state.snapshot, Date.now()));
   };
 
   const set = (patch: Partial<DashboardState>) => {
@@ -120,9 +121,19 @@ export function createDashboardStore({
     },
     runClock() {
       clockRunning = true;
+      const onVisibility = () => {
+        if (isHidden()) {
+          armClock();
+          return;
+        }
+        tickClock();
+        if (clockTimer === undefined) armClock();
+      };
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
       armClock();
       return () => {
         clockRunning = false;
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
         armClock();
       };
     },

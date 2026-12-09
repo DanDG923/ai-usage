@@ -163,3 +163,23 @@ test('token capacity follows a held-back status-line reading once the grace lets
     } finally { uncached.close(); }
   } finally { store.close(); }
 });
+
+test('releaseDashboardCaches drops token-capacity caches, tray snapshots leave them empty, and dashboard recomputes identically', t => {
+  const store = fixture(t);
+  const original = store.getDashboardSnapshot(30, NOW).quotas.codex.tokenCapacity;
+  assert.equal(original.status, 'available');
+  assert.ok(store.tokenCapacityEvidenceCache.size > 0);
+  assert.ok(store.tokenCapacityCache.size > 0);
+
+  store.releaseDashboardCaches();
+  assert.equal(store.tokenCapacityEvidenceCache.size, 0);
+  assert.equal(store.tokenCapacityCache.size, 0);
+
+  const tray = store.getTraySnapshot(NOW);
+  assert.equal(tray.quotas.codex.tokenCapacity, null);
+  assert.equal(store.tokenCapacityEvidenceCache.size, 0);
+  assert.equal(store.tokenCapacityCache.size, 0);
+
+  const recomputed = store.getDashboardSnapshot(30, NOW).quotas.codex.tokenCapacity;
+  assert.deepEqual(recomputed, original);
+});

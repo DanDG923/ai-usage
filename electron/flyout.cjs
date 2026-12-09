@@ -307,7 +307,7 @@ function createTrayFlyout({
       const next = fitHeight(preferred?.height);
       if (!current() || next == null || next === contentHeight) return;
       contentHeight = next;
-      place();
+      if (wanted) place();
     });
     created.webContents.on('render-process-gone', () => {
       if (current()) destroy();

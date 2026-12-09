@@ -654,6 +654,125 @@ test('publishes reach an existing flyout as a light payload, and the theme sets 
   assert.doesNotThrow(() => main.tray.updateTray({ dashboardVerdict: { state: 'safe' } }));
 });
 
+test('a hidden retained flyout ignores preferred-size repositioning and update pushes until reopened', (t) => {
+  let anchorCalls = 0;
+  const h = controller(t, { getAnchor: () => { anchorCalls += 1; return ANCHOR; } });
+  h.flyout.toggle();
+  const [flyout] = h.windows;
+  flyout.emit('ready-to-show');
+  const callsAfterOpen = anchorCalls;
+  h.flyout.hide();
+  // Preferred-size changes while hidden remember the height without placing.
+  flyout.webContents.emit('preferred-size-changed', {}, { width: 380, height: 310 });
+  assert.equal(anchorCalls, callsAfterOpen);
+  assert.equal(flyout.bounds.height, 540);
+  // Reopening applies the remembered height.
+  h.flyout.show();
+  assert.equal(anchorCalls, callsAfterOpen + 1);
+  assert.equal(flyout.bounds.height, 311);
+
+  // updateTray does not push flyout:updated while hidden, and reopening pushes fresh data.
+  const wired = wiredHarness();
+  const { main } = wired;
+  main.tray.trayIconFor = () => ({});
+  main.tray.buildTrayMenu = () => null;
+  let generated = 'first';
+  main.store = {
+    getSettings: () => ({}),
+    getTraySnapshot: () => ({ generatedAt: generated, settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } }),
+  };
+  const beforeHide = wired.flyout.webContents.sent.length;
+  main.tray.flyout.hide();
+  main.tray.updateTray({ generatedAt: 'while-hidden', settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } });
+  assert.equal(wired.flyout.webContents.sent.length, beforeHide, 'no flyout:updated sent while hidden');
+  generated = 'reopened';
+  main.tray.flyout.show();
+  assert.equal(wired.flyout.webContents.sent.length, beforeHide + 1);
+  assert.equal(wired.flyout.webContents.sent.at(-1)[0], 'flyout:updated');
+  assert.equal(wired.flyout.webContents.sent.at(-1)[1].generatedAt, 'reopened');
+});
+
+test('a publish skipped while a loading flyout was hidden is pushed when it becomes ready', () => {
+  const h = mainHarness();
+  const { main } = h;
+  main.ipc.registerIpc();
+  main.tray.trayIconFor = () => ({});
+  main.tray.buildTrayMenu = () => null;
+  main.tray.createTray();
+  let generated = 'first';
+  main.store = {
+    getSettings: () => ({}),
+    getTraySnapshot: () => ({ generatedAt: generated, settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } }),
+  };
+  // Open, then hide before the window is ready: a publish lands meanwhile.
+  main.tray.flyout.show();
+  const flyout = main.tray.flyout.window();
+  main.tray.flyout.hide();
+  main.tray.updateTray({ generatedAt: 'while-hidden', settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } });
+  assert.equal(flyout.webContents.sent.filter(([channel]) => channel === 'flyout:updated').length, 0);
+  // Shown again and then ready: a first reveal, not a reuse, still catches up.
+  generated = 'caught-up';
+  main.tray.flyout.show();
+  flyout.emit('ready-to-show');
+  const pushes = flyout.webContents.sent.filter(([channel]) => channel === 'flyout:updated');
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0][1].generatedAt, 'caught-up');
+});
+
+test('a new flyout with no missed publish does not build an extra snapshot on its first reveal', () => {
+  const h = mainHarness();
+  const { main } = h;
+  main.ipc.registerIpc();
+  main.tray.trayIconFor = () => ({});
+  main.tray.buildTrayMenu = () => null;
+  main.tray.createTray();
+  let builds = 0;
+  main.store = {
+    getSettings: () => ({}),
+    getTraySnapshot: () => { builds += 1; return { generatedAt: 'x', settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } }; },
+  };
+  main.tray.flyout.show();
+  main.tray.flyout.window().emit('ready-to-show');
+  assert.equal(builds, 0, 'a new window asks for its first snapshot itself');
+});
+
+test('flyout:refresh reuses the published tray snapshot instead of building it twice', async () => {
+  const h = wiredHarness();
+  const { main } = h;
+  main.dashboard.window = null;
+  let traySnapshotCalls = 0;
+  main.store = {
+    getSettings: () => ({}),
+    compactObservations: () => {},
+    scheduledBackupDue: () => false,
+    getTraySnapshot: () => {
+      traySnapshotCalls += 1;
+      return {
+        generatedAt: `build-${traySnapshotCalls}`,
+        settings: { theme: 'dark' },
+        sources: [],
+        quotas: { codex: null, claude: null, fable: null },
+        dashboardVerdict: { state: 'safe', affected: [], details: [] },
+      };
+    },
+    getDashboardSnapshot: () => { throw new Error('Full dashboard snapshot must not be built'); },
+  };
+  main.collectors = {
+    refreshAll: async () => ({
+      codex: { status: 'fulfilled', value: {} },
+      claude: { status: 'fulfilled', value: {} },
+    }),
+  };
+  main.alerts.showNotifications = () => {};
+  const beforeSent = h.flyout.webContents.sent.length;
+  const reply = await h.handlers.get('flyout:refresh')(h.fromFlyout);
+  assert.equal(traySnapshotCalls, 1, 'tray snapshot is built once for publish and reply');
+  assert.equal(reply.generatedAt, 'build-1');
+  assert.equal(h.flyout.webContents.sent.length, beforeSent + 1);
+  assert.equal(h.flyout.webContents.sent.at(-1)[0], 'flyout:updated');
+  assert.deepEqual(h.flyout.webContents.sent.at(-1)[1], reply);
+});
+
 test('opening the dashboard from the flyout queues the page until the dashboard renderer collects it', () => {
   const h = wiredHarness();
   const { main } = h;

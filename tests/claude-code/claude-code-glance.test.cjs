@@ -6,6 +6,7 @@ const test = require('node:test');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { buildGlance } = require('../../electron/claude-code-glance.cjs');
+const { activeHoursBetween: calendarActiveHoursBetween } = require('../../electron/forecast/calendar.cjs');
 const { flyoutPayload } = require('../../electron/flyout.cjs');
 const { buildDashboardVerdict } = require('../../electron/dashboard-decision.cjs');
 const { startRendererServer } = require('../helpers/renderer-server.cjs');
@@ -15,13 +16,15 @@ const { decodedText: text } = require('../helpers/markup.cjs');
 // main process. These tests hold it to the renderer's own rules.
 let server;
 let demo;
+let budgetModule;
 let flyoutModule;
 let providerViews;
 
 test.before(async () => {
   server = await startRendererServer();
-  [demo, flyoutModule, { providerViews }] = await Promise.all([
+  [demo, budgetModule, flyoutModule, { providerViews }] = await Promise.all([
     server.ssrLoadModule('/src/data/demo.ts'),
+    server.ssrLoadModule('/src/budget.ts'),
     server.ssrLoadModule('/src/components/TrayFlyout.tsx'),
     server.ssrLoadModule('/src/provider-view.ts'),
   ]);
@@ -108,4 +111,82 @@ test('an empty or unreadable snapshot waits honestly and invents no figure', () 
   const hidden = buildGlance({ settings: { showCodexSubscription: false, showClaudeSubscription: false }, sources: [], quotas: {} });
   assert.equal(hidden.verdict.headline, 'No subscriptions shown');
   assert.deepEqual(hidden.providers, []);
+});
+
+test('glance and renderer budget agree with forecast calendar across DST changes in Europe/London and Antarctica/Troll', (t) => {
+  const previousTz = process.env.TZ;
+  t.after(() => {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  });
+
+  // Schedule spans 00:00-06:00 local so every spring-forward gap and repeated
+  // fallback hour in Europe/London (1h shift) and Antarctica/Troll (2h shift)
+  // falls inside scheduled active hours:
+  //   - London spring-forward (2026-03-29): 5h + 6h + 6h = 17h
+  //   - London fall-back (2026-10-25):      7h + 6h + 6h = 19h
+  //   - Troll spring-forward (2026-03-29):  4h + 6h + 6h = 16h
+  //   - Troll fall-back (2026-10-25):       8h + 6h + 6h = 20h
+  const schedule = { activeDays: [0, 1, 2, 3, 4, 5, 6], startHour: 0, endHour: 6 };
+  const cases = [
+    { tz: 'Europe/London', label: 'spring-forward', startIso: '2026-03-28T23:30:00.000Z', endIso: '2026-03-31T08:00:00.000Z', expectedHours: 17 },
+    { tz: 'Europe/London', label: 'fall-back', startIso: '2026-10-24T22:30:00.000Z', endIso: '2026-10-27T08:00:00.000Z', expectedHours: 19 },
+    { tz: 'Antarctica/Troll', label: 'spring-forward', startIso: '2026-03-28T23:30:00.000Z', endIso: '2026-03-31T08:00:00.000Z', expectedHours: 16 },
+    { tz: 'Antarctica/Troll', label: 'fall-back', startIso: '2026-10-24T21:30:00.000Z', endIso: '2026-10-27T08:00:00.000Z', expectedHours: 20 },
+  ];
+
+  for (const { tz, label, startIso, endIso, expectedHours } of cases) {
+    process.env.TZ = tz;
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+    const calendarHours = calendarActiveHoursBetween(startMs, endMs, schedule);
+    assert.equal(calendarHours, expectedHours, `${tz} ${label} calendar hours`);
+    assert.equal(budgetModule.activeHoursBetween(startMs, endMs, schedule), calendarHours, `${tz} ${label} activeHoursBetween`);
+
+    const makeSnapshot = (activeHoursLeft) => {
+      const snapshot = structuredClone(demo.demoSnapshot);
+      snapshot.generatedAt = startIso;
+      snapshot.settings.activeDays = schedule.activeDays;
+      snapshot.settings.activeStartHour = schedule.startHour;
+      snapshot.settings.activeEndHour = schedule.endHour;
+      snapshot.settings.reservePercent = 10;
+      for (const quota of Object.values(snapshot.quotas)) {
+        for (const window of quota?.windows?.length ? quota.windows : [quota]) {
+          if (window?.forecast) window.forecast.state = 'safe';
+        }
+      }
+      const primary = snapshot.quotas.claude.windows.find((window) => window.bucketId === snapshot.quotas.claude.bucketId)
+        || snapshot.quotas.claude;
+      primary.resetsAt = endIso;
+      primary.remainingPercent = 40;
+      primary.usedPercent = 60;
+      primary.windowMinutes = 10_080;
+      primary.forecast = {
+        ...primary.forecast,
+        state: 'risk',
+        expired: false,
+        expectedRemaining: 4,
+        reservePercent: 10,
+        activeHoursLeft,
+      };
+      snapshot.quotas.claude.resetsAt = endIso;
+      snapshot.quotas.claude.remainingPercent = 40;
+      snapshot.quotas.claude.usedPercent = 60;
+      snapshot.quotas.claude.forecast = structuredClone(primary.forecast);
+      snapshot.dashboardVerdict = buildDashboardVerdict(snapshot);
+      return snapshot;
+    };
+
+    const withCalendarHours = makeSnapshot(calendarHours);
+    const withoutForecastHours = makeSnapshot(undefined);
+
+    const glanceFromCalendar = buildGlance(withCalendarHours, { nowMs: startMs });
+    const glanceFallback = buildGlance(withoutForecastHours, { nowMs: startMs });
+    assert.equal(glanceFallback.verdict.detail, glanceFromCalendar.verdict.detail, `${tz} ${label} glance detail`);
+    assert.match(glanceFallback.verdict.detail, /^Stay under [\d.]+% a day to reach the reset\.$/, `${tz} ${label} has pace`);
+
+    const budgetFromCalendar = budgetModule.dailyBudget(withCalendarHours.quotas.claude, withCalendarHours.settings, startMs);
+    const budgetFallback = budgetModule.dailyBudget(withoutForecastHours.quotas.claude, withoutForecastHours.settings, startMs);
+    assert.deepEqual(budgetFallback, budgetFromCalendar, `${tz} ${label} renderer dailyBudget`);
+  }
 });

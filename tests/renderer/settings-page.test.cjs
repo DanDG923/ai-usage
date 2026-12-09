@@ -398,3 +398,17 @@ test('pricing shows a Reset button only for edited built-in models', () => {
   assert.equal((html.match(/class="btn price-reset"/g) || []).length, 1);
   assert.match(html, new RegExp(`aria-label="Reset ${target.model.replaceAll('.', '\\.')} prices to built-in default"`));
 });
+
+test('AllowanceChanges formats its default timestamp fresh per render and timezone', async (t) => {
+  const { AllowanceChanges } = await server.ssrLoadModule('/src/components/settings/AllowanceChanges.tsx');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-09-10T08:15:00Z') });
+  const london = { ...structuredClone(demoSnapshot), timezone: 'Europe/London' };
+  const firstHtml = render(AllowanceChanges, { snapshot: london, update: noop });
+  assert.match(firstHtml, /type="datetime-local"[^>]*value="2026-09-10T09:15"/);
+  t.mock.timers.tick(2 * 60_000);
+  const secondHtml = render(AllowanceChanges, { snapshot: london, update: noop });
+  assert.match(secondHtml, /type="datetime-local"[^>]*value="2026-09-10T09:17"/);
+  const utc = { ...structuredClone(demoSnapshot), timezone: 'UTC' };
+  const utcHtml = render(AllowanceChanges, { snapshot: utc, update: noop });
+  assert.match(utcHtml, /type="datetime-local"[^>]*value="2026-09-10T08:17"/);
+});

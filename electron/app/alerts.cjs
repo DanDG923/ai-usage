@@ -13,6 +13,7 @@ function createAlertsModule(main) {
   const alerts = closed({
     notificationState: emptyState(),
     notifiedUpdates: new Set(),
+    lastSavedNotificationState: /** @type {string | null} */ (null),
     loadNotificationState, saveNotificationState, showNotifications, publishUpdateStatus,
   });
 
@@ -27,8 +28,11 @@ function createAlertsModule(main) {
 
   /** @param {ReturnType<typeof emptyState>} state */
   function saveNotificationState(state) {
+    const serialized = JSON.stringify(state);
+    if (serialized === alerts.lastSavedNotificationState) return;
     try {
-      fs.writeFileSync(main.paths.notificationStatePath(), JSON.stringify(state), 'utf8');
+      fs.writeFileSync(main.paths.notificationStatePath(), serialized, 'utf8');
+      alerts.lastSavedNotificationState = serialized;
     } catch { /* A digest repeated after a crash is the worst case. */ }
   }
 

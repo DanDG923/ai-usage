@@ -382,13 +382,31 @@ export function FlyoutApp({ bridge: previewBridge }: { bridge?: FlyoutBridge } =
       void bridge?.close().catch(() => {});
     };
     const tick = () => setNowMs(Date.now());
+    let timer: number | undefined;
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const startTimer = () => {
+      if (timer === undefined && !document.hidden) timer = window.setInterval(tick, 30_000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        tick();
+        startTimer();
+      }
+    };
     document.addEventListener('keydown', onKey);
-    document.addEventListener('visibilitychange', tick);
-    const timer = window.setInterval(tick, 30_000);
+    document.addEventListener('visibilitychange', onVisibility);
+    startTimer();
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.removeEventListener('visibilitychange', tick);
-      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      stopTimer();
     };
   }, [bridge]);
 

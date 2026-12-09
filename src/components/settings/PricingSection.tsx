@@ -14,6 +14,8 @@ import {
 } from './fields';
 import { unpricedModels } from './settings-sections';
 
+const EMPTY_TEMPLATES: PriceRow[] = [];
+
 const FIELDS = [
   'input_usd_per_million',
   'cache_write_usd_per_million',
@@ -374,7 +376,13 @@ export function PricingSection({
               />
             ))}
             {snapshot.priceCatalog.map((row) => (
-              <PriceEditor key={row.model} row={row} onSave={updatePrice} onReset={resetPrice} templates={[]} />
+              <PriceEditor
+                key={row.model}
+                row={row}
+                onSave={updatePrice}
+                onReset={resetPrice}
+                templates={EMPTY_TEMPLATES}
+              />
             ))}
           </tbody>
         </table>

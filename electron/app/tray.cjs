@@ -6,7 +6,7 @@
 const path = require('node:path');
 const { REFRESH_TRIGGERS, refreshOptionsFor } = require('../refresh-policy.cjs');
 const { buildSummaryText, buildTrayTooltip } = require('../notifications.cjs');
-const { paintStateDot } = require('../tray-icon.cjs');
+const { STATE_COLORS, paintStateDot } = require('../tray-icon.cjs');
 const { FLYOUT_BACKGROUND, FLYOUT_DOUBLE_CLICK_HOLD_MS, createTrayFlyout, flyoutPayload } = require('../flyout.cjs');
 const { resolveWindowTarget } = require('../app-lifecycle.cjs');
 const { closed } = require('./closed.cjs');
@@ -27,7 +27,7 @@ function createTrayModule(main) {
     trayState: '',
     trayMenuSnoozed: /** @type {boolean | null} */ (null),
     applyFlyoutChrome, trayIconFor, alertsSnoozed, traySummary, buildTrayMenu, createTray, flyoutAnchor,
-    flyoutLoadTarget, createFlyoutWindow, flyoutSnapshot, pushFlyout, updateTray, scheduleSnoozeEnd, setSnooze,
+    flyoutLoadTarget, createFlyoutWindow, flyoutSnapshot, captureNextFlyout, pushFlyout, updateTray, scheduleSnoozeEnd, setSnooze,
   });
 
   function applyFlyoutChrome() {
@@ -36,20 +36,42 @@ function createTrayModule(main) {
     try { flyout.setBackgroundColor(FLYOUT_BACKGROUND[main.dashboard.resolvedTheme()]); } catch { /* Cosmetic only. */ }
   }
 
+  /** @type {Map<string, import('electron').NativeImage>} */
+  const trayIcons = new Map();
+  /** @type {import('electron').NativeImage | null} */
+  let trayBaseResized = null;
+  /** @type {Buffer | null} */
+  let trayBaseBitmap = null;
+
   /** @param {import('../../src/types').ForecastState} state */
   function trayIconFor(state) {
     // The tray needs a raster image: Electron's nativeImage cannot rasterise
     // SVG data URLs on Windows, which leaves an invisible tray entry.
-    const base = main.dashboard.loadAppIcon();
-    if (!base) return nativeImage.createEmpty();
-    const resized = base.resize({ width: TRAY_SIZE, height: TRAY_SIZE });
+    const key = Object.hasOwn(STATE_COLORS, state) ? state : 'unknown';
+    const cached = trayIcons.get(key);
+    if (cached) return cached;
+    if (!trayBaseResized) {
+      const base = main.dashboard.loadAppIcon();
+      if (!base) return nativeImage.createEmpty();
+      trayBaseResized = base.resize({ width: TRAY_SIZE, height: TRAY_SIZE });
+    }
+    // A failed bitmap read or paint is retried on the next call rather than
+    // cached, so one transient failure cannot leave the icon without its dot.
+    if (!trayBaseBitmap) {
+      try {
+        const raw = trayBaseResized.toBitmap();
+        if (raw.length === TRAY_SIZE * TRAY_SIZE * 4) trayBaseBitmap = raw;
+      } catch { /* Fall back to the resized base below. */ }
+    }
+    if (!trayBaseBitmap) return trayBaseResized;
     try {
-      const bitmap = Buffer.from(resized.toBitmap());
-      if (bitmap.length !== TRAY_SIZE * TRAY_SIZE * 4) return resized;
-      paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, state);
-      return nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
+      const bitmap = Buffer.from(trayBaseBitmap);
+      paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, key);
+      const built = nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
+      trayIcons.set(key, built);
+      return built;
     } catch {
-      return resized;
+      return trayBaseResized;
     }
   }
 
@@ -91,7 +113,9 @@ function createTrayModule(main) {
       onReveal: ({ reused }) => {
         // A reused window may have been hidden for up to a minute; a new one
         // asks for its first snapshot itself.
-        if (reused) tray.pushFlyout(tray.flyoutSnapshot());
+        // A publish dropped while a new window was hidden before it was ready
+        // is made up here too.
+        if (reused || missedHiddenPush) tray.pushFlyout(tray.flyoutSnapshot());
         main.refresh.refreshIfStale({ trigger: REFRESH_TRIGGERS.FLYOUT_SHOW });
       },
     });
@@ -132,6 +156,8 @@ function createTrayModule(main) {
   // views for this window too. Only its own preload and flyout:* channels exist.
   /** @param {{ width: number, height: number }} size */
   function createFlyoutWindow({ width, height }) {
+    // A new window loads its own first snapshot; a miss on an earlier one is moot.
+    missedHiddenPush = false;
     const flyout = new BrowserWindow({
       width,
       height,
@@ -173,10 +199,31 @@ function createTrayModule(main) {
     return flyoutPayload(main.store.getTraySnapshot(Date.now()));
   }
 
+  /** @type {Set<(payload: import('../../src/types').FlyoutSnapshot) => void>} */
+  const publishWaiters = new Set();
+  // Set when a publish skips a hidden flyout window, so its next reveal pushes
+  // a fresh snapshot even when that window had not finished loading.
+  let missedHiddenPush = false;
+
+  /** @param {(payload: import('../../src/types').FlyoutSnapshot) => void} listener */
+  function captureNextFlyout(listener) {
+    publishWaiters.add(listener);
+    return () => { publishWaiters.delete(listener); };
+  }
+
   /** @param {import('../../src/types').FlyoutSnapshot | null} current a tray snapshot, or one already reduced for the flyout */
   function pushFlyout(current) {
-    if (!tray.flyout?.window() || !current) return;
-    tray.flyout.send('flyout:updated', flyoutPayload(current));
+    if (!current) return;
+    const open = Boolean(tray.flyout?.isOpen() && tray.flyout.window());
+    if (!open && tray.flyout?.window()) missedHiddenPush = true;
+    if (!open && !publishWaiters.size) return;
+    const payload = flyoutPayload(current);
+    if (!payload) return;
+    if (open) {
+      tray.flyout?.send('flyout:updated', payload);
+      missedHiddenPush = false;
+    }
+    for (const listener of publishWaiters) listener(payload);
   }
 
   /** @param {import('../types').TraySnapshot} current a tray snapshot, or a full one, which has the same fields */

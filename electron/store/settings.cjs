@@ -178,6 +178,8 @@ function repairSettings(store) {
   const update = store.prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ?');
   /** @type {KeyedSettings} */
   const repaired = { ...DEFAULT_SETTINGS };
+  /** @type {string | null} */
+  let storedCurrencyRates = null;
   for (const row of /** @type {SettingRow[]} */ (store.prepare('SELECT key, value_json FROM settings').all())) {
     const validate = settingValidator(row.key);
     if (!validate) continue;
@@ -186,12 +188,20 @@ function repairSettings(store) {
       ? stored.filter((entry) => isAllowanceChange(entry, Infinity)).slice(-24) : stored;
     if (row.key === 'allowanceChanges' ? isAllowanceChangeList(value, Infinity) : validate(value)) {
       repaired[row.key] = normalizedSetting(row.key, value);
-      if (JSON.stringify(repaired[row.key]) !== JSON.stringify(stored)) {
-        update.run(JSON.stringify(repaired[row.key]), iso(), row.key);
+      const normalizedJson = JSON.stringify(repaired[row.key]);
+      if (normalizedJson !== JSON.stringify(stored)) {
+        update.run(normalizedJson, iso(), row.key);
+        if (row.key === 'currencyRates') storedCurrencyRates = normalizedJson;
+      } else if (row.key === 'currencyRates') {
+        storedCurrencyRates = row.value_json;
       }
     }
     // A key with a validator is a key of the settings, so it has a default.
-    else update.run(JSON.stringify(DEFAULT_SETTINGS[/** @type {keyof Settings} */ (row.key)]), iso(), row.key);
+    else {
+      const fallbackJson = JSON.stringify(DEFAULT_SETTINGS[/** @type {keyof Settings} */ (row.key)]);
+      update.run(fallbackJson, iso(), row.key);
+      if (row.key === 'currencyRates') storedCurrencyRates = fallbackJson;
+    }
   }
   if (repaired.activeStartHour >= repaired.activeEndHour) {
     update.run(JSON.stringify(DEFAULT_SETTINGS.activeStartHour), iso(), 'activeStartHour');
@@ -204,8 +214,11 @@ function repairSettings(store) {
   }
   const currencyRates = { ...repaired.currencyRates, USD: 1,
     [repaired.currency]: repaired.currency === 'USD' ? 1 : repaired.usdToCurrency };
-  store.prepare('INSERT OR REPLACE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)')
-    .run('currencyRates', JSON.stringify(currencyRates), iso());
+  const serializedRates = JSON.stringify(currencyRates);
+  if (storedCurrencyRates !== serializedRates) {
+    store.prepare('INSERT OR REPLACE INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)')
+      .run('currencyRates', serializedRates, iso());
+  }
 }
 
 /**

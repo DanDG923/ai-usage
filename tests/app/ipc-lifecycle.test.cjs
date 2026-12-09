@@ -49,15 +49,43 @@ test('unchanged settings preserve collection schedule and recent show refresh su
   assert.equal(cleared.at(-1), timers[0]);
 });
 
-test('hidden collection uses only tray data and pushes no dashboard payload', () => {
+test('hidden collection uses only tray data, pushes no dashboard payload, and stores a trimmed previous snapshot', () => {
   const { main } = mainHarness();
   let sent = 0;
-  main.store = { getTraySnapshot: () => ({ kind: 'tray' }), getDashboardSnapshot: () => { throw Error('Full snapshot must not be built'); } };
+  let notifiedWith = null;
+  const traySnapshot = {
+    kind: 'tray',
+    costs: { heavy: true },
+    quotas: {
+      codex: {
+        bucketId: 'weekly',
+        resetsAt: 'later',
+        usedPercent: 40,
+        windows: [
+          { bucketId: 'weekly', resetsAt: 'later', usedPercent: 40, forecast: { series: [1, 2, 3] } },
+          { bucketId: 'five_hour', resetsAt: 'soon', usedPercent: 15, forecast: { series: [4, 5] } },
+        ],
+      },
+    },
+    sources: [{ id: 'codex', status: 'connected', metadata: { heavy: true } }],
+  };
+  main.store = { getTraySnapshot: () => traySnapshot, getDashboardSnapshot: () => { throw Error('Full snapshot must not be built'); } };
   main.dashboard.window = { isDestroyed: () => false, isVisible: () => false, webContents: { send: () => { sent++; } } };
-  main.alerts.showNotifications = () => {};
+  main.alerts.showNotifications = (current) => { notifiedWith = current; };
   main.refresh.publishAfterWrite(main.snapshots.currentView());
   assert.equal(sent, 0);
-  assert.equal(main.snapshots.previousSnapshot.kind, 'tray');
+  assert.equal(notifiedWith.kind, 'tray');
+  assert.deepEqual(JSON.parse(JSON.stringify(main.snapshots.previousSnapshot)), {
+    quotas: {
+      codex: {
+        windows: [
+          { bucketId: 'weekly', resetsAt: 'later', usedPercent: 40 },
+          { bucketId: 'five_hour', resetsAt: 'soon', usedPercent: 15 },
+        ],
+      },
+    },
+    sources: [{ id: 'codex', status: 'connected' }],
+  });
 });
 
 test('settings responses stay full snapshots after a hidden refresh invalidates the dashboard cache', () => {
@@ -221,4 +249,81 @@ test('read-only exports bypass the exclusive database lane, and cancelling does 
   assert.deepEqual(await handlers.get('dashboard:restore-backup')(), { cancelled: true });
   await handlers.get('dashboard:export-csv')({}, 30);
   assert.equal(calls[0][0], 'export-csv');
+});
+
+test('scheduleLaunchRefresh stores and unrefs its timer and stopForShutdown clears it', () => {
+  const timeouts = [];
+  const clearedTimeouts = [];
+  let unreffed = 0;
+  const { main } = mainApplication({
+    timers: {
+      setTimeout: (fn, ms) => {
+        const handle = { fn, ms, unref() { unreffed += 1; } };
+        timeouts.push(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => { if (handle) clearedTimeouts.push(handle); },
+    },
+  });
+  main.refresh.scheduleLaunchRefresh();
+  assert.equal(timeouts.length, 1);
+  assert.equal(timeouts[0].ms, 900);
+  assert.equal(main.refresh.launchTimer, timeouts[0]);
+  assert.equal(unreffed, 1);
+  main.lifecycle.stopForShutdown();
+  assert.ok(clearedTimeouts.includes(timeouts[0]));
+  assert.equal(main.refresh.launchTimer, undefined);
+});
+
+test('failed safety backup recovery re-arms the tray snooze timer', async () => {
+  const { main } = mainHarness();
+  let snoozeArmed = 0;
+  let collectorsRecreated = 0;
+  let effectsApplied = 0;
+  main.logs.updateLog = () => {};
+  main.maintenance = { request: async () => { throw new Error('disk full'); } };
+  main.refresh.createCollectors = () => { collectorsRecreated += 1; return { stop() {} }; };
+  main.lifecycle.applySettingsEffects = () => { effectsApplied += 1; };
+  main.tray.scheduleSnoozeEnd = () => { snoozeArmed += 1; };
+  await assert.rejects(main.lifecycle.prepareUpdateInstall(), /safety backup failed/);
+  assert.equal(collectorsRecreated, 1);
+  assert.equal(effectsApplied, 1);
+  assert.equal(snoozeArmed, 1);
+});
+
+test('loading the main application graph does not eagerly load collectors, and claude-collector re-exports helpers', () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const root = path.resolve(__dirname, '..', '..');
+  const output = execFileSync(process.execPath, ['-e', `
+    const path = require('node:path');
+    require('./electron/app/application.cjs');
+    const loaded = ['collector-service.cjs', 'claude-collector.cjs', 'codex-collector.cjs']
+      .filter((name) => Boolean(require.cache[require.resolve(path.resolve('electron', name))]));
+    console.log(JSON.stringify(loaded));
+  `], { cwd: root, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(output.trim()), []);
+  const helper = require('../../electron/claude-helper.cjs');
+  const collector = require('../../electron/claude-collector.cjs');
+  for (const name of ['helperPaths', 'installClaudeHelper', 'isClaudeHelperInstalled', 'makeHelperScript', 'readClaudeSettings', 'uninstallClaudeHelper']) {
+    assert.equal(collector[name], helper[name], name);
+  }
+});
+
+test('collectorOutcome narrows fulfilled collector payloads to error and warning for the renderer', () => {
+  const { main } = mainHarness();
+  assert.deepEqual(main.refresh.collectorOutcome(undefined), { error: 'The collector did not report.' });
+  assert.deepEqual(main.refresh.collectorOutcome({ status: 'rejected', reason: { message: 'boom' } }), { error: 'boom' });
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { binary: 'codex.exe', appServer: { observations: 2 }, local: { files: 50 } },
+  }), {});
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { binary: 'claude.exe', fableTracking: { huge: true }, warning: 'Using fallback data.' },
+  }), { warning: 'Using fallback data.' });
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { error: 'Failed', warning: 'Fallback', extra: 123 },
+  }), { error: 'Failed', warning: 'Fallback' });
 });

@@ -329,6 +329,7 @@ function migrateAnalyticsRevisions(store) {
 
 /** @param {import('../store.cjs').Store} store */
 function canonicaliseCodexManualRows(store) {
+  if (!store.prepare("SELECT 1 FROM quota_observations WHERE source_id = 'codex' AND bucket_id = 'manual-weekly' LIMIT 1").get()) return;
   const official = /** @type {{ bucket_id: string } | undefined} */ (store.prepare(`
       SELECT bucket_id FROM quota_observations
       WHERE source_id = 'codex' AND bucket_id NOT IN ('manual-weekly', 'codex:weekly')
@@ -345,73 +346,75 @@ function canonicaliseCodexManualRows(store) {
 
 /** @param {import('../store.cjs').Store} store */
 function seed(store) {
-  const insertSource = store.prepare(`
-      INSERT INTO sources(id, name, kind, status, metadata_json)
-      VALUES (?, ?, ?, 'pending', '{}')
-      ON CONFLICT(id) DO NOTHING
-    `);
-  for (const provider of PROVIDERS) insertSource.run(provider.id, provider.label, provider.kind);
+  store.transaction(() => {
+    const insertSource = store.prepare(`
+        INSERT INTO sources(id, name, kind, status, metadata_json)
+        VALUES (?, ?, ?, 'pending', '{}')
+        ON CONFLICT(id) DO NOTHING
+      `);
+    for (const provider of PROVIDERS) insertSource.run(provider.id, provider.label, provider.kind);
 
-  const insertSetting = store.prepare(`
-      INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
-      ON CONFLICT(key) DO NOTHING
-    `);
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    insertSetting.run(key, JSON.stringify(value), iso());
-  }
+    const insertSetting = store.prepare(`
+        INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO NOTHING
+      `);
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+      insertSetting.run(key, JSON.stringify(value), iso());
+    }
 
-  const insertPrice = store.prepare(`
-      INSERT INTO price_catalog(
-        model, input_usd_per_million, cache_write_usd_per_million,
-        cache_write_1h_usd_per_million, cache_read_usd_per_million,
-        output_usd_per_million, effective_from, source_url, is_seed
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-      ON CONFLICT(model) DO NOTHING
-    `);
-  for (const entry of BUILT_IN_PRICES) {
-    insertPrice.run(
-      entry.model,
-      entry.input,
-      entry.cacheWrite,
-      entry.cacheWrite1h,
-      entry.cacheRead,
-      entry.output,
-      entry.effectiveFrom,
-      entry.sourceUrl,
-    );
-  }
-  // Refresh only the exact former GPT-5.6 Sol seed. An explicit override can
-  // contain the same numbers and still belongs to the user.
-  const sol = BUILT_IN_PRICE_BY_MODEL.get('gpt-5.6-sol');
-  if (sol) {
-    store.prepare(`UPDATE price_catalog SET input_usd_per_million = ?,
-        cache_write_usd_per_million = ?, cache_write_1h_usd_per_million = ?,
-        cache_read_usd_per_million = ?, output_usd_per_million = ?,
-        effective_from = ?, source_url = ?
-        WHERE model = ? AND is_seed = 1 AND input_usd_per_million = 4
-          AND cache_write_usd_per_million = 5 AND cache_write_1h_usd_per_million = 5
-          AND cache_read_usd_per_million = 0.4 AND output_usd_per_million = 20
-          AND effective_from = '2026-08-01'
-          AND source_url = 'https://developers.openai.com/api/docs/models/compare'`)
-      .run(sol.input, sol.cacheWrite, sol.cacheWrite1h, sol.cacheRead, sol.output,
-        sol.effectiveFrom, sol.sourceUrl, sol.model);
-  }
-  // Repair only the obsolete built-in Sonnet row. User-edited rows do not
-  // match this complete old vector and are left alone.
-  store.prepare(`UPDATE price_catalog SET input_usd_per_million = 2,
-      cache_write_usd_per_million = 2.5, cache_write_1h_usd_per_million = 4,
-      cache_read_usd_per_million = 0.2, output_usd_per_million = 10,
-      effective_from = '2026-08-01'
-      WHERE model = 'claude-sonnet-5' AND input_usd_per_million = 3
-        AND cache_write_usd_per_million = 3.75 AND cache_read_usd_per_million = 0.3
-        AND output_usd_per_million = 15`).run();
-  if (store.addedOneHourPriceColumn) {
-    const setOneHour = store.prepare(`UPDATE price_catalog
-        SET cache_write_1h_usd_per_million = ?
-        WHERE model = ? AND cache_write_1h_usd_per_million = 0`);
-    for (const entry of BUILT_IN_PRICES) setOneHour.run(entry.cacheWrite1h, entry.model);
-  }
-  store.repairSettings();
+    const insertPrice = store.prepare(`
+        INSERT INTO price_catalog(
+          model, input_usd_per_million, cache_write_usd_per_million,
+          cache_write_1h_usd_per_million, cache_read_usd_per_million,
+          output_usd_per_million, effective_from, source_url, is_seed
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ON CONFLICT(model) DO NOTHING
+      `);
+    for (const entry of BUILT_IN_PRICES) {
+      insertPrice.run(
+        entry.model,
+        entry.input,
+        entry.cacheWrite,
+        entry.cacheWrite1h,
+        entry.cacheRead,
+        entry.output,
+        entry.effectiveFrom,
+        entry.sourceUrl,
+      );
+    }
+    // Refresh only the exact former GPT-5.6 Sol seed. An explicit override can
+    // contain the same numbers and still belongs to the user.
+    const sol = BUILT_IN_PRICE_BY_MODEL.get('gpt-5.6-sol');
+    if (sol) {
+      store.prepare(`UPDATE price_catalog SET input_usd_per_million = ?,
+          cache_write_usd_per_million = ?, cache_write_1h_usd_per_million = ?,
+          cache_read_usd_per_million = ?, output_usd_per_million = ?,
+          effective_from = ?, source_url = ?
+          WHERE model = ? AND is_seed = 1 AND input_usd_per_million = 4
+            AND cache_write_usd_per_million = 5 AND cache_write_1h_usd_per_million = 5
+            AND cache_read_usd_per_million = 0.4 AND output_usd_per_million = 20
+            AND effective_from = '2026-08-01'
+            AND source_url = 'https://developers.openai.com/api/docs/models/compare'`)
+        .run(sol.input, sol.cacheWrite, sol.cacheWrite1h, sol.cacheRead, sol.output,
+          sol.effectiveFrom, sol.sourceUrl, sol.model);
+    }
+    // Repair only the obsolete built-in Sonnet row. User-edited rows do not
+    // match this complete old vector and are left alone.
+    store.prepare(`UPDATE price_catalog SET input_usd_per_million = 2,
+        cache_write_usd_per_million = 2.5, cache_write_1h_usd_per_million = 4,
+        cache_read_usd_per_million = 0.2, output_usd_per_million = 10,
+        effective_from = '2026-08-01'
+        WHERE model = 'claude-sonnet-5' AND input_usd_per_million = 3
+          AND cache_write_usd_per_million = 3.75 AND cache_read_usd_per_million = 0.3
+          AND output_usd_per_million = 15`).run();
+    if (store.addedOneHourPriceColumn) {
+      const setOneHour = store.prepare(`UPDATE price_catalog
+          SET cache_write_1h_usd_per_million = ?
+          WHERE model = ? AND cache_write_1h_usd_per_million = 0`);
+      for (const entry of BUILT_IN_PRICES) setOneHour.run(entry.cacheWrite1h, entry.model);
+    }
+    store.repairSettings();
+  });
 }
 
 module.exports = { openDatabase, migrate, migrateAnalyticsRevisions, canonicaliseCodexManualRows, seed };

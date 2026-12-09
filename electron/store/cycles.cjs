@@ -170,10 +170,9 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
       tokens: 0,
     };
   });
-  // One range query covers every window, and each event is costed once and
-  // credited to the windows that contain it, instead of one query and a
-  // full re-costing per window. Timestamps are normalised ISO strings, so
-  // the comparison is the same text comparison the query used.
+  // One grouped aggregate query per window under a shared price cache sums
+  // each model and context tier once. Timestamps are normalised ISO strings,
+  // matching the text range bounds in the query.
   if (windows.length) {
     store.withPriceCache(() => {
       for (const window of windows) {

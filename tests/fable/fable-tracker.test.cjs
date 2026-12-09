@@ -324,3 +324,55 @@ test('a malformed non-Fable model-scoped window invalidates the provider slice',
     attemptSucceeded: true, kind: 'invalid', overallWindowsRecorded: 0, extraUsage: null,
   });
 }));
+
+test('localFableActivity aggregates zero totals, unpriced models, and case variants in a single %fable% scan', async () => withStore(async (store) => {
+  let fableScans = 0;
+  const originalPrepare = store.prepare.bind(store);
+  store.prepare = (sql) => {
+    if (sql.includes('%fable%')) fableScans += 1;
+    return originalPrepare(sql);
+  };
+  const tracker = createFableUsageTracker({
+    store,
+    clock: () => new Date(NOW),
+    activityReader: { import: async () => ({ filesFound: 0, usageEvents: 0, fableEvents: 0 }) },
+    usagePort: null,
+  });
+
+  // Zero matching events.
+  const empty = await tracker.refresh();
+  assert.equal(fableScans, 1);
+  assert.deepEqual(empty.activity.models, []);
+  assert.equal(empty.activity.requests, 0);
+  assert.equal(empty.activity.inputTokens, 0);
+  assert.equal(empty.activity.cachedInputTokens, 0);
+  assert.equal(empty.activity.cacheWriteInputTokens, 0);
+  assert.equal(empty.activity.cacheWrite5mInputTokens, 0);
+  assert.equal(empty.activity.cacheWrite1hInputTokens, 0);
+  assert.equal(empty.activity.outputTokens, 0);
+  assert.equal(empty.activity.reasoningOutputTokens, 0);
+
+  // Multiple Fable models (including unpriced and mixed case) plus non-Fable rows.
+  const at = '2026-08-29T12:00:00.000Z';
+  store.recordUsageEvent({ eventKey: 'f1', sourceId: 'claude', occurredAt: at, model: 'claude-fable-5', inputTokens: 100, cachedInputTokens: 20, cacheWriteInputTokens: 15, cacheWrite5mInputTokens: 10, cacheWrite1hInputTokens: 5, outputTokens: 30, reasoningOutputTokens: 2 });
+  store.recordUsageEvent({ eventKey: 'f2', sourceId: 'claude', occurredAt: at, model: 'claude-fable-5', inputTokens: 50, cachedInputTokens: 5, cacheWriteInputTokens: 6, cacheWrite5mInputTokens: 6, cacheWrite1hInputTokens: 0, outputTokens: 12, reasoningOutputTokens: 1 });
+  store.recordUsageEvent({ eventKey: 'f3', sourceId: 'claude', occurredAt: at, model: 'Claude-Fable-Unpriced', inputTokens: 200, cachedInputTokens: 40, cacheWriteInputTokens: 25, cacheWrite5mInputTokens: 0, cacheWrite1hInputTokens: 25, outputTokens: 80, reasoningOutputTokens: 4 });
+  store.recordUsageEvent({ eventKey: 'other', sourceId: 'claude', occurredAt: at, model: 'claude-opus-5', inputTokens: 9999, outputTokens: 999 });
+  store.recordUsageEvent({ eventKey: 'null-model', sourceId: 'claude', occurredAt: at, model: null, inputTokens: 9999, outputTokens: 999 });
+
+  fableScans = 0;
+  const populated = await tracker.refresh();
+  assert.equal(fableScans, 1);
+  assert.deepEqual(populated.activity.models, [
+    { model: 'claude-fable-5', requests: 2 },
+    { model: 'Claude-Fable-Unpriced', requests: 1 },
+  ]);
+  assert.equal(populated.activity.requests, 3);
+  assert.equal(populated.activity.inputTokens, 350);
+  assert.equal(populated.activity.cachedInputTokens, 65);
+  assert.equal(populated.activity.cacheWriteInputTokens, 46);
+  assert.equal(populated.activity.cacheWrite5mInputTokens, 16);
+  assert.equal(populated.activity.cacheWrite1hInputTokens, 30);
+  assert.equal(populated.activity.outputTokens, 122);
+  assert.equal(populated.activity.reasoningOutputTokens, 7);
+}));
