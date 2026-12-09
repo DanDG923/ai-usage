@@ -175,8 +175,7 @@ function createClaudeCodeMod({
   let state = 'off';
   /** @type {ReturnType<typeof buildGlance> | null} */
   let lastGlance = null;
-  /** @type {TraySnapshot | null} */
-  let lastSnapshot = null;
+  let hasPublished = false;
   /** @type {NodeJS.Timeout | null} */
   let checker = null;
   let lastBeatAt = -Infinity;
@@ -308,7 +307,7 @@ function createClaudeCodeMod({
   /** @param {TraySnapshot | null | undefined} snapshot a tray snapshot, or a full one, which has the same fields */
   function publish(snapshot) {
     if (stopped || !snapshot) return;
-    lastSnapshot = snapshot;
+    hasPublished = true;
     if (state === 'off') return;
     try {
       lastGlance = buildGlance(snapshot, { nowMs: now(), appVersion });
@@ -461,7 +460,7 @@ function createClaudeCodeMod({
     }
     // Installing again from Claude Code's /plugin also gets a current local
     // view, without waiting for a collection.
-    if (state !== 'off' && lastSnapshot && (!lastGlance || now() - lastBeatAt >= HEARTBEAT_MS)) {
+    if (state !== 'off' && hasPublished && (!lastGlance || now() - lastBeatAt >= HEARTBEAT_MS)) {
       // Rebuild locally so reset boundaries, evidence age and verdicts move
       // with the heartbeat. A failed/closed store must not renew old figures.
       try {

@@ -119,7 +119,7 @@ function createRefreshModule(main) {
     try {
       main.alerts.showNotifications(current);
     } catch { /* Notification decisions must never fail a refresh. */ }
-    main.snapshots.previousSnapshot = current;
+    main.snapshots.previousSnapshot = main.snapshots.trimPreviousSnapshot(current);
   }
 
   // What the Claude Code mod asks for. "Sync now" is a local collection: the

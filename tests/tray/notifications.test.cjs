@@ -309,3 +309,38 @@ test('the tray keeps the main Codex balance when Spark windows arrive first', ()
   const current = snapshot({ quotas: { codex: { ...main, windows: [spark, main] }, claude: null, fable: null } });
   assert.match(buildTrayTooltip(current), /Codex 98%/);
 });
+
+test('decideNotifications produces identical decisions and state for full and trimmed previous snapshots', () => {
+  const { mainApplication } = require('../helpers/main-application.cjs');
+  const { main } = mainApplication();
+  const weekly = window();
+  const shorter = window({
+    bucketId: 'five_hour',
+    bucketName: 'Five hour',
+    windowMinutes: 300,
+    usedPercent: 70,
+    remainingPercent: 30,
+    resetsAt: '2026-09-01T13:00:00Z',
+    forecast: { state: 'risk', expired: false },
+  });
+  const initial = snapshot({
+    quotas: { codex: { ...weekly, windows: [weekly, shorter] } },
+    sources: [
+      { id: 'codex', status: 'connected', metadata: { heavy: true } },
+      { id: 'claude', status: 'stale', metadata: { planUsage: { requested: false } } },
+    ],
+  });
+  const seeded = decideNotifications({ current: initial, nowMs: NOW });
+
+  // Secondary window reset + aged Claude source transitioning to error.
+  const next = structuredClone(initial);
+  Object.assign(next.quotas.codex.windows[1], { usedPercent: 0, remainingPercent: 100, resetsAt: '2026-09-01T18:00:00Z' });
+  next.sources[1] = { id: 'claude', status: 'error', status_detail: 'Plan usage failed.', metadata: { planUsage: { requested: true } } };
+
+  const fromFull = decideNotifications({ previous: initial, current: next, state: seeded.state, nowMs: NOW });
+  const trimmed = main.snapshots.trimPreviousSnapshot(initial);
+  const fromTrimmed = decideNotifications({ previous: trimmed, current: next, state: seeded.state, nowMs: NOW });
+
+  assert.deepEqual(fromTrimmed, fromFull);
+  assert.deepEqual(fromTrimmed.notifications.map((entry) => entry.kind), ['reset', 'fallback']);
+});

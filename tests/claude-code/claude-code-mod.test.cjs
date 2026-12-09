@@ -508,3 +508,35 @@ test('the app\'s copy is refreshed at start even while the mod is removed in Cla
   // Installing it again from /plugin then loads this version of the mod.
   assert.equal(read(plugin, 'hooks', 'register.js'), read(SOURCE, 'hooks', 'register.js'));
 });
+
+test('heartbeat reads getSnapshot only after a publish and never replays an earlier published object', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.parse('2026-10-01T12:00:00.000Z') });
+  let reads = 0;
+  let nextSnapshot = { settings: {}, sources: [], quotas: {}, generatedAt: '2026-10-01T12:05:00.000Z' };
+  const { root, mod, claude } = setup(t, {
+    getSnapshot: () => {
+      reads += 1;
+      return nextSnapshot;
+    },
+  });
+  fs.mkdirSync(path.join(mod.paths.plugin, '.claude-plugin'), { recursive: true });
+  fs.copyFileSync(path.join(SOURCE, '.claude-plugin', 'plugin.json'), path.join(mod.paths.plugin, '.claude-plugin', 'plugin.json'));
+  assert.equal(mod.start(), 'off');
+  claude.settings.enabledPlugins[PLUGIN_ID] = true;
+  // Before any publish, heartbeats do not invoke getSnapshot.
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(reads, 0);
+  assert.equal(fs.existsSync(path.join(root, 'glance.json')), false);
+
+  // Publishing while off marks the mod ready; enabling it reads from getSnapshot, not the old object.
+  claude.settings.enabledPlugins[PLUGIN_ID] = false;
+  t.mock.timers.tick(60_000);
+  delete claude.settings.enabledPlugins[PLUGIN_ID];
+  t.mock.timers.tick(60_000);
+  mod.publish({ settings: {}, sources: [], quotas: {}, generatedAt: '2026-10-01T12:00:00.000Z' });
+  assert.equal(fs.existsSync(path.join(root, 'glance.json')), false);
+  claude.settings.enabledPlugins[PLUGIN_ID] = true;
+  t.mock.timers.tick(60_000);
+  assert.equal(reads, 1);
+  assert.equal(JSON.parse(read(root, 'glance.json')).generatedAt, '2026-10-01T12:05:00.000Z');
+});

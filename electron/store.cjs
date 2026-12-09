@@ -115,6 +115,8 @@ class UsageStore {
     this.costAnalyticsCache.clear();
     this.cycleHistoryCache.clear();
     this.analyticsDayCache.clear();
+    this.tokenCapacityEvidenceCache.clear();
+    this.tokenCapacityCache.clear();
   }
 
   close() {

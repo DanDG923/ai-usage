@@ -19,7 +19,7 @@ function createSnapshotsModule(main) {
     previousSnapshot: /** @type {Record<string, any> | null} */ (null),
     cachedSnapshot: /** @type {{ days: number, at: number, value: Snapshot } | null} */ (null),
     lastFullSnapshot: /** @type {Snapshot | null} */ (null),
-    setPeriodDays, invalidateSnapshot, snapshot, currentView, patchSnapshotSettings, releaseDashboardMemory,
+    setPeriodDays, invalidateSnapshot, snapshot, currentView, patchSnapshotSettings, trimPreviousSnapshot, releaseDashboardMemory,
   });
 
   // The renderer owns the selected period, so every snapshot the main process
@@ -60,19 +60,23 @@ function createSnapshotsModule(main) {
     return snapshots.snapshot();
   }
 
+  // Notifications compare only the old bucket identity/reset/usage and source
+  // status. Do not retain charts, ledger summaries or forecast series for it.
+  /** @param {Record<string, any> | null | undefined} value */
+  function trimPreviousSnapshot(value) {
+    if (!value) return null;
+    return {
+      quotas: Object.fromEntries(Object.entries(value.quotas || {}).map(([key, quota]) => [key, quota && {
+        windows: (quota.windows?.length ? quota.windows : [quota]).map((/** @type {{ bucketId: string, resetsAt: string, usedPercent: number }} */ { bucketId, resetsAt, usedPercent }) => ({ bucketId, resetsAt, usedPercent })),
+      }])),
+      sources: (value.sources || []).map((/** @type {{ id: string, status: string }} */ { id, status }) => ({ id, status })),
+    };
+  }
+
   function releaseDashboardMemory() {
     snapshots.cachedSnapshot = null;
     snapshots.lastFullSnapshot = null;
-    // Notifications compare only the old bucket identity/reset/usage and source
-    // status. Do not retain charts, ledger summaries or forecast series for it.
-    if (snapshots.previousSnapshot) {
-      snapshots.previousSnapshot = {
-        quotas: Object.fromEntries(Object.entries(snapshots.previousSnapshot.quotas || {}).map(([key, quota]) => [key, quota && {
-          windows: (quota.windows?.length ? quota.windows : [quota]).map((/** @type {{ bucketId: string, resetsAt: string, usedPercent: number }} */ { bucketId, resetsAt, usedPercent }) => ({ bucketId, resetsAt, usedPercent })),
-        }])),
-        sources: (snapshots.previousSnapshot.sources || []).map((/** @type {{ id: string, status: string }} */ { id, status }) => ({ id, status })),
-      };
-    }
+    snapshots.previousSnapshot = trimPreviousSnapshot(snapshots.previousSnapshot);
     main.store?.releaseDashboardCaches();
   }
 

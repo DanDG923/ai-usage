@@ -49,15 +49,43 @@ test('unchanged settings preserve collection schedule and recent show refresh su
   assert.equal(cleared.at(-1), timers[0]);
 });
 
-test('hidden collection uses only tray data and pushes no dashboard payload', () => {
+test('hidden collection uses only tray data, pushes no dashboard payload, and stores a trimmed previous snapshot', () => {
   const { main } = mainHarness();
   let sent = 0;
-  main.store = { getTraySnapshot: () => ({ kind: 'tray' }), getDashboardSnapshot: () => { throw Error('Full snapshot must not be built'); } };
+  let notifiedWith = null;
+  const traySnapshot = {
+    kind: 'tray',
+    costs: { heavy: true },
+    quotas: {
+      codex: {
+        bucketId: 'weekly',
+        resetsAt: 'later',
+        usedPercent: 40,
+        windows: [
+          { bucketId: 'weekly', resetsAt: 'later', usedPercent: 40, forecast: { series: [1, 2, 3] } },
+          { bucketId: 'five_hour', resetsAt: 'soon', usedPercent: 15, forecast: { series: [4, 5] } },
+        ],
+      },
+    },
+    sources: [{ id: 'codex', status: 'connected', metadata: { heavy: true } }],
+  };
+  main.store = { getTraySnapshot: () => traySnapshot, getDashboardSnapshot: () => { throw Error('Full snapshot must not be built'); } };
   main.dashboard.window = { isDestroyed: () => false, isVisible: () => false, webContents: { send: () => { sent++; } } };
-  main.alerts.showNotifications = () => {};
+  main.alerts.showNotifications = (current) => { notifiedWith = current; };
   main.refresh.publishAfterWrite(main.snapshots.currentView());
   assert.equal(sent, 0);
-  assert.equal(main.snapshots.previousSnapshot.kind, 'tray');
+  assert.equal(notifiedWith.kind, 'tray');
+  assert.deepEqual(JSON.parse(JSON.stringify(main.snapshots.previousSnapshot)), {
+    quotas: {
+      codex: {
+        windows: [
+          { bucketId: 'weekly', resetsAt: 'later', usedPercent: 40 },
+          { bucketId: 'five_hour', resetsAt: 'soon', usedPercent: 15 },
+        ],
+      },
+    },
+    sources: [{ id: 'codex', status: 'connected' }],
+  });
 });
 
 test('settings responses stay full snapshots after a hidden refresh invalidates the dashboard cache', () => {
