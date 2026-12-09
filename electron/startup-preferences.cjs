@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const { DEFAULT_SETTINGS } = require('./store.cjs');
+const { DEFAULT_SETTINGS } = require('./store/settings.cjs');
 
 // Hardware acceleration can only be switched off before Electron is ready,
 // well before the store opens and migrates. This reads the one setting that
@@ -15,7 +15,7 @@ function readStartupPreferences(databasePath) {
   /** @type {import('node:sqlite').DatabaseSync | null} */
   let db = null;
   try {
-    db = new DatabaseSync(databasePath);
+    db = new DatabaseSync(databasePath, { readOnly: true });
     const row = db.prepare("SELECT value_json FROM settings WHERE key = 'softwareRendering'").get();
     if (row) {
       const value = JSON.parse(String(row.value_json));

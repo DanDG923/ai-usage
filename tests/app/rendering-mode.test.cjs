@@ -124,3 +124,55 @@ test('digest settings patch the snapshot, while a new refresh interval rebuilds 
   await update({ refreshIntervalMinutes: 240 });
   assert.deepEqual({ invalidated, patched }, { invalidated: 1, patched: 2 });
 });
+
+test('startup-preferences reads defaults without loading store.cjs and does not create a missing database', (t) => {
+  const { execFileSync } = require('node:child_process');
+  const root = path.resolve(__dirname, '..', '..');
+  const storeLoaded = execFileSync(process.execPath, ['-e', `
+    const path = require('node:path');
+    require('./electron/startup-preferences.cjs');
+    console.log(Boolean(require.cache[require.resolve(path.resolve('electron', 'store.cjs'))]));
+  `], { cwd: root, encoding: 'utf8' }).trim();
+  assert.equal(storeLoaded, 'false');
+
+  const dir = scratch(t);
+  const missing = path.join(dir, 'first-run.sqlite');
+  assert.deepEqual(readStartupPreferences(missing), { softwareRendering: true });
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test('a secondary launch exits before reading startup preferences or disabling hardware acceleration', () => {
+  const { mainApplication } = require('../helpers/main-application.cjs');
+  const calls = [];
+  const { main, app } = mainApplication();
+  app.requestSingleInstanceLock = () => { calls.push('lock'); return false; };
+  app.quit = () => { calls.push('quit'); };
+  app.disableHardwareAcceleration = () => { calls.push('disable-gpu'); };
+  app.whenReady = () => { calls.push('when-ready'); return new Promise(() => {}); };
+  main.paths.storagePaths = () => { calls.push('storage-paths'); return { databasePath: '', backupDirectory: '' }; };
+
+  main.lifecycle.start();
+  assert.deepEqual(calls, ['lock', 'quit']);
+});
+
+test('the primary launch locks before reading preferences, disables GPU before whenReady, and keeps second-instance reveal', () => {
+  const { mainApplication } = require('../helpers/main-application.cjs');
+  const calls = [];
+  let revealed = 0;
+  const { main, app } = mainApplication();
+  app.requestSingleInstanceLock = () => { calls.push('lock'); return true; };
+  app.disableHardwareAcceleration = () => { calls.push('disable-gpu'); };
+  app.whenReady = () => { calls.push('when-ready'); return new Promise(() => {}); };
+  main.paths.storagePaths = () => { calls.push('storage-paths'); return { databasePath: '', backupDirectory: '' }; };
+  main.dashboard.window = { isDestroyed: () => false, isMinimized: () => false, show() { revealed += 1; }, focus() {} };
+
+  main.lifecycle.start();
+  assert.deepEqual(calls, ['lock', 'storage-paths', 'disable-gpu', 'when-ready']);
+  assert.equal(main.lifecycle.renderingMode, 'software');
+
+  // A second-instance event before readiness is deferred and runs once ready.
+  app.emit('second-instance');
+  assert.equal(revealed, 0);
+  main.dashboard.deferredWindowReveal.markReady();
+  assert.equal(revealed, 1);
+});
