@@ -1,8 +1,20 @@
 # Changelog
 
+## 1.0.69
+
+- Use less memory while AI Usage sits in the tray. Token-capacity data and full dashboard snapshots are now released with the dashboard instead of staying loaded until the next collection.
+- Pause the dashboard's and tray flyout's display clocks while their windows are hidden. Staleness, resets and the verdict catch up the moment a window is shown again.
+- Stop a hidden tray flyout from receiving updates or being repositioned, and build its snapshot once instead of twice when you click Refresh in it. A flyout hidden while still loading now shows the latest figures when it opens.
+- Decode the tray icons once instead of on every state change, and skip rewriting the notification state when nothing changed.
+- Exit a second launch of AI Usage before it opens the database; the running copy comes to the front as before.
+- Take fewer database write locks: unchanged settings are no longer rewritten each time a background collection starts, Codex daily usage is saved in a single transaction, and old-reading compaction checks for work before locking.
+- Remove redundant work from forecasting, token-capacity estimates, cost calculation, the activity heatmap and the runway chart. Results are unchanged.
+- Count Claude Code glance and budget active hours on daylight-saving changeover days the same way as the forecast.
+- Preserve local usage history, settings, observations, and backups during an in-place update.
+
 ## 1.0.68
 
-- - Update GPT-5.6 Sol cost estimates to OpenAI's standard rates while preserving custom prices.
+- Update GPT-5.6 Sol cost estimates to OpenAI's standard rates while preserving custom prices.
 - Keep isolated Windows rehearsal builds from changing Windows login settings.
 - Update the cross-spawn dependency to 7.1.2.
 
