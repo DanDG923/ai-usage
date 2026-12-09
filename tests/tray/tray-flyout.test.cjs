@@ -692,6 +692,43 @@ test('a hidden retained flyout ignores preferred-size repositioning and update p
   assert.equal(wired.flyout.webContents.sent.at(-1)[1].generatedAt, 'reopened');
 });
 
+test('flyout:refresh reuses the published tray snapshot instead of building it twice', async () => {
+  const h = wiredHarness();
+  const { main } = h;
+  main.dashboard.window = null;
+  let traySnapshotCalls = 0;
+  main.store = {
+    getSettings: () => ({}),
+    compactObservations: () => {},
+    scheduledBackupDue: () => false,
+    getTraySnapshot: () => {
+      traySnapshotCalls += 1;
+      return {
+        generatedAt: `build-${traySnapshotCalls}`,
+        settings: { theme: 'dark' },
+        sources: [],
+        quotas: { codex: null, claude: null, fable: null },
+        dashboardVerdict: { state: 'safe', affected: [], details: [] },
+      };
+    },
+    getDashboardSnapshot: () => { throw new Error('Full dashboard snapshot must not be built'); },
+  };
+  main.collectors = {
+    refreshAll: async () => ({
+      codex: { status: 'fulfilled', value: {} },
+      claude: { status: 'fulfilled', value: {} },
+    }),
+  };
+  main.alerts.showNotifications = () => {};
+  const beforeSent = h.flyout.webContents.sent.length;
+  const reply = await h.handlers.get('flyout:refresh')(h.fromFlyout);
+  assert.equal(traySnapshotCalls, 1, 'tray snapshot is built once for publish and reply');
+  assert.equal(reply.generatedAt, 'build-1');
+  assert.equal(h.flyout.webContents.sent.length, beforeSent + 1);
+  assert.equal(h.flyout.webContents.sent.at(-1)[0], 'flyout:updated');
+  assert.deepEqual(h.flyout.webContents.sent.at(-1)[1], reply);
+});
+
 test('opening the dashboard from the flyout queues the page until the dashboard renderer collects it', () => {
   const h = wiredHarness();
   const { main } = h;

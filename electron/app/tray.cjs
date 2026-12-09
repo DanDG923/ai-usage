@@ -27,7 +27,7 @@ function createTrayModule(main) {
     trayState: '',
     trayMenuSnoozed: /** @type {boolean | null} */ (null),
     applyFlyoutChrome, trayIconFor, alertsSnoozed, traySummary, buildTrayMenu, createTray, flyoutAnchor,
-    flyoutLoadTarget, createFlyoutWindow, flyoutSnapshot, pushFlyout, updateTray, scheduleSnoozeEnd, setSnooze,
+    flyoutLoadTarget, createFlyoutWindow, flyoutSnapshot, captureNextFlyout, pushFlyout, updateTray, scheduleSnoozeEnd, setSnooze,
   });
 
   function applyFlyoutChrome() {
@@ -193,10 +193,24 @@ function createTrayModule(main) {
     return flyoutPayload(main.store.getTraySnapshot(Date.now()));
   }
 
+  /** @type {Set<(payload: import('../../src/types').FlyoutSnapshot) => void>} */
+  const publishWaiters = new Set();
+
+  /** @param {(payload: import('../../src/types').FlyoutSnapshot) => void} listener */
+  function captureNextFlyout(listener) {
+    publishWaiters.add(listener);
+    return () => { publishWaiters.delete(listener); };
+  }
+
   /** @param {import('../../src/types').FlyoutSnapshot | null} current a tray snapshot, or one already reduced for the flyout */
   function pushFlyout(current) {
-    if (!tray.flyout?.isOpen() || !tray.flyout.window() || !current) return;
-    tray.flyout.send('flyout:updated', flyoutPayload(current));
+    if (!current) return;
+    const open = Boolean(tray.flyout?.isOpen() && tray.flyout.window());
+    if (!open && !publishWaiters.size) return;
+    const payload = flyoutPayload(current);
+    if (!payload) return;
+    if (open) tray.flyout?.send('flyout:updated', payload);
+    for (const listener of publishWaiters) listener(payload);
   }
 
   /** @param {import('../types').TraySnapshot} current a tray snapshot, or a full one, which has the same fields */
