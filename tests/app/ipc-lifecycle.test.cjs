@@ -309,3 +309,21 @@ test('loading the main application graph does not eagerly load collectors, and c
     assert.equal(collector[name], helper[name], name);
   }
 });
+
+test('collectorOutcome narrows fulfilled collector payloads to error and warning for the renderer', () => {
+  const { main } = mainHarness();
+  assert.deepEqual(main.refresh.collectorOutcome(undefined), { error: 'The collector did not report.' });
+  assert.deepEqual(main.refresh.collectorOutcome({ status: 'rejected', reason: { message: 'boom' } }), { error: 'boom' });
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { binary: 'codex.exe', appServer: { observations: 2 }, local: { files: 50 } },
+  }), {});
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { binary: 'claude.exe', fableTracking: { huge: true }, warning: 'Using fallback data.' },
+  }), { warning: 'Using fallback data.' });
+  assert.deepEqual(main.refresh.collectorOutcome({
+    status: 'fulfilled',
+    value: { error: 'Failed', warning: 'Fallback', extra: 123 },
+  }), { error: 'Failed', warning: 'Fallback' });
+});

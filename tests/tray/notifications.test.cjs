@@ -344,3 +344,33 @@ test('decideNotifications produces identical decisions and state for full and tr
   assert.deepEqual(fromTrimmed, fromFull);
   assert.deepEqual(fromTrimmed.notifications.map((entry) => entry.kind), ['reset', 'fallback']);
 });
+
+test('saveNotificationState skips unchanged writes and retries after a failed write', (t) => {
+  const fs = require('node:fs');
+  const { mainApplication } = require('../helpers/main-application.cjs');
+  const { main } = mainApplication();
+  main.paths.notificationStatePath = () => 'C:\\virtual\\notification-state.json';
+  let writes = 0;
+  let shouldFail = false;
+  t.mock.method(fs, 'writeFileSync', () => {
+    writes += 1;
+    if (shouldFail) throw new Error('EACCES');
+  });
+
+  const first = { lastRiskSignature: '', lastRiskNotifiedAt: 0, lastResetSignatures: { a: '1' }, lastFallbackSignatures: {}, lastDigestDay: null };
+  main.alerts.saveNotificationState(first);
+  main.alerts.saveNotificationState({ ...first });
+  assert.equal(writes, 1, 'identical serialized state is not written again');
+
+  const changed = { ...first, lastDigestDay: '2026-09-01' };
+  shouldFail = true;
+  main.alerts.saveNotificationState(changed);
+  assert.equal(writes, 2);
+
+  // Failed write was not recorded as saved, so the same state retries.
+  shouldFail = false;
+  main.alerts.saveNotificationState(changed);
+  assert.equal(writes, 3);
+  main.alerts.saveNotificationState({ ...changed });
+  assert.equal(writes, 3, 'once written successfully, duplicates are skipped again');
+});

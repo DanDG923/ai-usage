@@ -6,7 +6,7 @@
 const path = require('node:path');
 const { REFRESH_TRIGGERS, refreshOptionsFor } = require('../refresh-policy.cjs');
 const { buildSummaryText, buildTrayTooltip } = require('../notifications.cjs');
-const { paintStateDot } = require('../tray-icon.cjs');
+const { STATE_COLORS, paintStateDot } = require('../tray-icon.cjs');
 const { FLYOUT_BACKGROUND, FLYOUT_DOUBLE_CLICK_HOLD_MS, createTrayFlyout, flyoutPayload } = require('../flyout.cjs');
 const { resolveWindowTarget } = require('../app-lifecycle.cjs');
 const { closed } = require('./closed.cjs');
@@ -36,21 +36,41 @@ function createTrayModule(main) {
     try { flyout.setBackgroundColor(FLYOUT_BACKGROUND[main.dashboard.resolvedTheme()]); } catch { /* Cosmetic only. */ }
   }
 
+  /** @type {Map<string, import('electron').NativeImage>} */
+  const trayIcons = new Map();
+  /** @type {import('electron').NativeImage | null} */
+  let trayBaseResized = null;
+  /** @type {Buffer | null} */
+  let trayBaseBitmap = null;
+
   /** @param {import('../../src/types').ForecastState} state */
   function trayIconFor(state) {
     // The tray needs a raster image: Electron's nativeImage cannot rasterise
     // SVG data URLs on Windows, which leaves an invisible tray entry.
-    const base = main.dashboard.loadAppIcon();
-    if (!base) return nativeImage.createEmpty();
-    const resized = base.resize({ width: TRAY_SIZE, height: TRAY_SIZE });
-    try {
-      const bitmap = Buffer.from(resized.toBitmap());
-      if (bitmap.length !== TRAY_SIZE * TRAY_SIZE * 4) return resized;
-      paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, state);
-      return nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
-    } catch {
-      return resized;
+    const key = Object.hasOwn(STATE_COLORS, state) ? state : 'unknown';
+    const cached = trayIcons.get(key);
+    if (cached) return cached;
+    if (!trayBaseResized) {
+      const base = main.dashboard.loadAppIcon();
+      if (!base) return nativeImage.createEmpty();
+      trayBaseResized = base.resize({ width: TRAY_SIZE, height: TRAY_SIZE });
+      try {
+        const raw = trayBaseResized.toBitmap();
+        if (raw.length === TRAY_SIZE * TRAY_SIZE * 4) trayBaseBitmap = raw;
+      } catch { /* Fall back to resized base below. */ }
     }
+    let built = trayBaseResized;
+    if (trayBaseBitmap) {
+      try {
+        const bitmap = Buffer.from(trayBaseBitmap);
+        paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, key);
+        built = nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
+      } catch {
+        built = trayBaseResized;
+      }
+    }
+    trayIcons.set(key, built);
+    return built;
   }
 
   function alertsSnoozed() {
@@ -175,7 +195,7 @@ function createTrayModule(main) {
 
   /** @param {import('../../src/types').FlyoutSnapshot | null} current a tray snapshot, or one already reduced for the flyout */
   function pushFlyout(current) {
-    if (!tray.flyout?.window() || !current) return;
+    if (!tray.flyout?.isOpen() || !tray.flyout.window() || !current) return;
     tray.flyout.send('flyout:updated', flyoutPayload(current));
   }
 

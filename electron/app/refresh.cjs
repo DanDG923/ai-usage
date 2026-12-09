@@ -104,10 +104,19 @@ function createRefreshModule(main) {
     });
   }
 
-  /** @param {SettledOutcome | undefined} entry */
+  /**
+   * @param {SettledOutcome | undefined} entry
+   * @returns {{ error?: string, warning?: string }}
+   */
   function collectorOutcome(entry) {
     if (!entry) return { error: 'The collector did not report.' };
-    if (entry.status === 'fulfilled') return entry.value;
+    if (entry.status === 'fulfilled') {
+      /** @type {{ error?: string, warning?: string }} */
+      const summary = {};
+      if (typeof entry.value?.error === 'string' && entry.value.error) summary.error = entry.value.error;
+      if (typeof entry.value?.warning === 'string' && entry.value.warning) summary.warning = entry.value.warning;
+      return summary;
+    }
     return { error: entry.reason?.message || 'Unknown local error.' };
   }
 

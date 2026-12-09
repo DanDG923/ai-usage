@@ -654,6 +654,44 @@ test('publishes reach an existing flyout as a light payload, and the theme sets 
   assert.doesNotThrow(() => main.tray.updateTray({ dashboardVerdict: { state: 'safe' } }));
 });
 
+test('a hidden retained flyout ignores preferred-size repositioning and update pushes until reopened', (t) => {
+  let anchorCalls = 0;
+  const h = controller(t, { getAnchor: () => { anchorCalls += 1; return ANCHOR; } });
+  h.flyout.toggle();
+  const [flyout] = h.windows;
+  flyout.emit('ready-to-show');
+  const callsAfterOpen = anchorCalls;
+  h.flyout.hide();
+  // Preferred-size changes while hidden remember the height without placing.
+  flyout.webContents.emit('preferred-size-changed', {}, { width: 380, height: 310 });
+  assert.equal(anchorCalls, callsAfterOpen);
+  assert.equal(flyout.bounds.height, 540);
+  // Reopening applies the remembered height.
+  h.flyout.show();
+  assert.equal(anchorCalls, callsAfterOpen + 1);
+  assert.equal(flyout.bounds.height, 311);
+
+  // updateTray does not push flyout:updated while hidden, and reopening pushes fresh data.
+  const wired = wiredHarness();
+  const { main } = wired;
+  main.tray.trayIconFor = () => ({});
+  main.tray.buildTrayMenu = () => null;
+  let generated = 'first';
+  main.store = {
+    getSettings: () => ({}),
+    getTraySnapshot: () => ({ generatedAt: generated, settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } }),
+  };
+  const beforeHide = wired.flyout.webContents.sent.length;
+  main.tray.flyout.hide();
+  main.tray.updateTray({ generatedAt: 'while-hidden', settings: { theme: 'dark' }, sources: [], quotas: {}, dashboardVerdict: { state: 'safe' } });
+  assert.equal(wired.flyout.webContents.sent.length, beforeHide, 'no flyout:updated sent while hidden');
+  generated = 'reopened';
+  main.tray.flyout.show();
+  assert.equal(wired.flyout.webContents.sent.length, beforeHide + 1);
+  assert.equal(wired.flyout.webContents.sent.at(-1)[0], 'flyout:updated');
+  assert.equal(wired.flyout.webContents.sent.at(-1)[1].generatedAt, 'reopened');
+});
+
 test('opening the dashboard from the flyout queues the page until the dashboard renderer collects it', () => {
   const h = wiredHarness();
   const { main } = h;

@@ -53,9 +53,15 @@ function createDashboardModule(main) {
     return Boolean(dashboard.window && !dashboard.window.isDestroyed() && dashboard.window.isVisible());
   }
 
+  /** @type {import('electron').NativeImage | null} */
+  let cachedAppIcon = null;
+
   function loadAppIcon() {
+    if (cachedAppIcon) return cachedAppIcon;
     const icon = nativeImage.createFromPath(appIconPath);
-    return icon.isEmpty() ? null : icon;
+    if (icon.isEmpty()) return null;
+    cachedAppIcon = icon;
+    return cachedAppIcon;
   }
 
   /**
