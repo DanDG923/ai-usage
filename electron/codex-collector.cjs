@@ -316,10 +316,20 @@ async function collectFromAppServer(store, binary, {
     let usageWarning = null;
     try {
       const usage = await client.request('account/usage/read');
-      for (const bucket of usage?.dailyUsageBuckets || []) {
-        store.upsertDailyUsage(CODEX.id, bucket.startDate, bucket.tokens);
-        dailyBuckets += 1;
-      }
+      let written = 0;
+      store.transaction(() => {
+        for (const bucket of usage?.dailyUsageBuckets || []) {
+          try {
+            store.upsertDailyUsage(CODEX.id, bucket.startDate, bucket.tokens);
+            written += 1;
+          } catch (error) {
+            if (errorCode(error)) throw error;
+            usageWarning = 'Codex daily usage could not be read.';
+            break;
+          }
+        }
+      });
+      dailyBuckets = written;
     } catch {
       usageWarning = 'Codex daily usage could not be read.';
     }
