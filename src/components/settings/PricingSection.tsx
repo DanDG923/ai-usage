@@ -376,7 +376,13 @@ export function PricingSection({
               />
             ))}
             {snapshot.priceCatalog.map((row) => (
-              <PriceEditor key={row.model} row={row} onSave={updatePrice} onReset={resetPrice} templates={EMPTY_TEMPLATES} />
+              <PriceEditor
+                key={row.model}
+                row={row}
+                onSave={updatePrice}
+                onReset={resetPrice}
+                templates={EMPTY_TEMPLATES}
+              />
             ))}
           </tbody>
         </table>
