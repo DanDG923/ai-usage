@@ -114,8 +114,8 @@ const BUILT_IN_PRICES = Object.freeze([
   },
   {
     model: 'gpt-5.6-sol',
-    input: 4, cacheWrite: 5, cacheWrite1h: 5, cacheRead: 0.4, output: 20,
-    effectiveFrom: '2026-08-01', sourceUrl: OPENAI_COMPARE_URL, longContext: OPENAI_LONG_CONTEXT,
+    input: 5, cacheWrite: 6.25, cacheWrite1h: 12.5, cacheRead: 0.5, output: 30,
+    effectiveFrom: '2026-12-02', sourceUrl: openAiModelUrl('gpt-5.6-sol'), longContext: OPENAI_LONG_CONTEXT,
   },
   {
     model: 'codex-auto-review',

@@ -36,9 +36,11 @@ GPT-6.2 standard API rates took effect on 17 November 2026. All prices below are
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | $8 | $0.40 | $10 | $20 | $40 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | $2 | $0.10 | $2.50 | $5 | $10 |
 
-Codex session logs provide one cache-write count without a retention duration. AI Usage prices those writes at the 30-minute rate for GPT-6.2.
+Codex session logs provide one cache-write count without a retention duration. AI Usage estimates those writes using the shorter retention rate, even when a longer rate is in the catalogue.
 
 Earlier OpenAI models have the following built-in rates.
+
+- [GPT-5.6 Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) uses the standard rates verified on 2 December 2026: $5 input, $0.50 cached input, $6.25 for 30-minute cache writes, $12.50 for 12-hour cache writes, and $30 output per million tokens. The app refreshes the former promotional default but keeps custom rates. Estimates for earlier usage use the current catalogue, not the historical promotion.
 
 - Astra is included in the built-in catalogue at standard API rates of $10 input, $1 cached input, $12.50 cache writes, and $50 output per million tokens, verified against [OpenAI's model documentation](https://developers.openai.com/api/docs/models/gpt-6-astra) on 4 September 2026.
 - [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) adds $2 input, $0.20 cached input, $2.50 cache writes, and $10 output; [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) adds $0.10 input, $0.01 cached input, $0.125 cache writes, and $0.50 output per million tokens, verified on 22 September 2026.

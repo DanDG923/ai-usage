@@ -45,6 +45,8 @@ function createLifecycleModule(main) {
   // write is skipped when nothing changed: this runs on every settings save.
   /** @param {boolean} enabled */
   function applyLoginItem(enabled) {
+    // An isolated store must not enable or remove the real Windows login item.
+    if (main.process.env.AI_USAGE_TEST_ROOT) return;
     const executable = main.launchEnvironment.PORTABLE_EXECUTABLE_FILE || main.process.execPath;
     const key = `${enabled}|${executable}`;
     if (lifecycle.appliedLoginItem === key) return;
