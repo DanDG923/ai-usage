@@ -5,7 +5,6 @@
 
 const path = require('node:path');
 const { createCollectorHost, createInlineCollectorHost } = require('../collector-host.cjs');
-const { createCollectorService } = require('../collector-service.cjs');
 const { CLAUDE, CODEX, PROVIDERS } = require('../providers.mjs');
 const { REFRESH_TRIGGERS, createRefreshCoalescer, refreshOptionsFor } = require('../refresh-policy.cjs');
 const { closed } = require('./closed.cjs');
@@ -24,6 +23,7 @@ function createRefreshModule(main) {
   const { utilityProcess } = main.electron;
   const refresh = closed({
     refreshTimer: /** @type {NodeJS.Timeout | null | undefined} */ (undefined),
+    launchTimer: /** @type {NodeJS.Timeout | undefined} */ (undefined),
     lastRefreshAt: 0,
     resumeTimer: /** @type {NodeJS.Timeout | undefined} */ (undefined),
     refreshIntervalMs: 0,
@@ -70,7 +70,12 @@ function createRefreshModule(main) {
   // is on. Showing the window fires first in practice; the staleness guard
   // makes whichever arrives second a no-op rather than a second full scan.
   function scheduleLaunchRefresh() {
-    main.timers.setTimeout(() => refresh.refreshIfStale({ trigger: REFRESH_TRIGGERS.LAUNCH, ignoreSchedule: true }), 900);
+    main.timers.clearTimeout(refresh.launchTimer);
+    refresh.launchTimer = main.timers.setTimeout(() => {
+      refresh.launchTimer = undefined;
+      refresh.refreshIfStale({ trigger: REFRESH_TRIGGERS.LAUNCH, ignoreSchedule: true });
+    }, 900);
+    refresh.launchTimer?.unref?.();
   }
 
   // A sleeping PC collects nothing, so waking is the moment the local records
@@ -89,7 +94,7 @@ function createRefreshModule(main) {
       claudeCodeReadingsDirectory: path.join(main.paths.claudeCodeRoot(), 'readings'),
     };
     const inline = main.process.env.AI_USAGE_INLINE_COLLECTORS === '1' || typeof utilityProcess?.fork !== 'function';
-    if (inline) return createInlineCollectorHost(createCollectorService(config));
+    if (inline) return createInlineCollectorHost(require('../collector-service.cjs').createCollectorService(config));
     return createCollectorHost({
       fork: (modulePath, args, options) => utilityProcess.fork(modulePath, args, options),
       modulePath: path.join(ELECTRON_DIR, 'collector-service.cjs'),

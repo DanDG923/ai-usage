@@ -3,7 +3,7 @@
 // The bridge to the two renderers: which frame may call it, the count of
 // requests in flight, and the hardening every web contents receives.
 
-const { installClaudeHelper, uninstallClaudeHelper } = require('../claude-collector.cjs');
+const { installClaudeHelper, uninstallClaudeHelper } = require('../claude-helper.cjs');
 const { REFRESH_TRIGGERS, refreshOptionsFor } = require('../refresh-policy.cjs');
 const { buildSummaryText } = require('../notifications.cjs');
 const { flyoutPayload, normalizeNavigationTarget } = require('../flyout.cjs');

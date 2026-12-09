@@ -7,7 +7,7 @@
 const path = require('node:path');
 const { UsageStore, DEFAULT_SETTINGS } = require('../store.cjs');
 const { readStartupPreferences } = require('../startup-preferences.cjs');
-const { helperPaths, installClaudeHelper, isClaudeHelperInstalled, readClaudeSettings, uninstallClaudeHelper } = require('../claude-collector.cjs');
+const { helperPaths, installClaudeHelper, isClaudeHelperInstalled, readClaudeSettings, uninstallClaudeHelper } = require('../claude-helper.cjs');
 const { createClaudeCodeMod } = require('../claude-code-mod.cjs');
 const { createClaudeSetup } = require('../claude-setup.cjs');
 const { createMaintenanceHost } = require('../maintenance-host.cjs');
@@ -78,6 +78,8 @@ function createLifecycleModule(main) {
     main.timers.clearInterval(main.refresh.refreshTimer ?? undefined);
     main.timers.clearTimeout(main.tray.snoozeTimer);
     main.timers.clearTimeout(main.refresh.resumeTimer);
+    main.timers.clearTimeout(main.refresh.launchTimer);
+    main.refresh.launchTimer = undefined;
     main.refresh.refreshTimer = null;
     main.updateChecker?.stop();
     try { main.collectors?.stop(); } catch { /* Already gone. */ }
@@ -136,6 +138,7 @@ function createLifecycleModule(main) {
       if (lifecycle.quitRequestedDuringUpdate) { app.quit(); throw Object.assign(new Error("Update cancelled while quitting."), { code: "UPDATE_BACKUP_FAILED" }); }
       main.collectors = main.refresh.createCollectors();
       lifecycle.applySettingsEffects();
+      main.tray.scheduleSnoozeEnd();
       main.claudeCodeMod?.start();
       throw Object.assign(new Error('Update safety backup failed.'), { code: 'UPDATE_BACKUP_FAILED' });
     }
