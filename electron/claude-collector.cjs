@@ -782,7 +782,6 @@ function importClaudeTranscripts(store, days = 120) {
 }
 
 
-// Bumped whenever the script changes, so installed copies are rewritten.
 // The latest provider reading (SDK or status line; never a manual entry) of
 // each Claude window that is still running, and whether all of them are
 // recent by the dashboard verdict's freshness rule. An automatic refresh does

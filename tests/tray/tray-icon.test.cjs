@@ -97,3 +97,31 @@ test('loadAppIcon and trayIconFor cache decoded icons per state and retry after 
   assert.equal(toBitmapCalls, 1);
   assert.equal(createFromBitmapCalls, 3);
 });
+
+test('a failed tray bitmap read is retried instead of caching an icon without its dot', () => {
+  const { mainApplication } = require('../helpers/main-application.cjs');
+  let failBitmap = true;
+  let createFromBitmapCalls = 0;
+  const resized = {
+    toBitmap: () => {
+      if (failBitmap) throw new Error('transient');
+      return Buffer.alloc(32 * 32 * 4, 0);
+    },
+  };
+  const { main } = mainApplication({
+    electron: {
+      nativeImage: {
+        createEmpty: () => ({ kind: 'empty' }),
+        createFromPath: () => ({ isEmpty: () => false, resize: () => resized }),
+        createFromBitmap: (bitmap, opts) => { createFromBitmapCalls += 1; return { bitmap, ...opts }; },
+      },
+    },
+  });
+  // The failure falls back to the undotted base, uncached.
+  assert.equal(main.tray.trayIconFor('risk'), resized);
+  failBitmap = false;
+  const dotted = main.tray.trayIconFor('risk');
+  assert.notEqual(dotted, resized);
+  assert.equal(main.tray.trayIconFor('risk'), dotted);
+  assert.equal(createFromBitmapCalls, 1);
+});

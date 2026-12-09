@@ -729,4 +729,15 @@ test('collectFromAppServer batches daily usage in one transaction and preserves 
   assert.equal(failed.dailyBuckets, 0);
   assert.equal(failed.usageWarning, 'Codex daily usage could not be read.');
   assert.equal(store2.db.prepare('SELECT COUNT(*) AS count FROM account_daily_usage').get().count, 0);
+
+  // No daily buckets takes no daily-usage write lock.
+  transactions = 0;
+  const none = await collectFromAppServer(store, 'codex.exe', { clientFactory: () => makeClient([]) });
+  assert.equal(transactions, 1, 'only the rate-limit transaction runs');
+  assert.equal(none.dailyBuckets, 0);
+  assert.equal(none.usageWarning, null);
+  // A malformed, non-iterable list still reports the warning as before.
+  const malformed = await collectFromAppServer(store, 'codex.exe', { clientFactory: () => makeClient({ bogus: true }) });
+  assert.equal(malformed.dailyBuckets, 0);
+  assert.equal(malformed.usageWarning, 'Codex daily usage could not be read.');
 });

@@ -54,23 +54,25 @@ function createTrayModule(main) {
       const base = main.dashboard.loadAppIcon();
       if (!base) return nativeImage.createEmpty();
       trayBaseResized = base.resize({ width: TRAY_SIZE, height: TRAY_SIZE });
+    }
+    // A failed bitmap read or paint is retried on the next call rather than
+    // cached, so one transient failure cannot leave the icon without its dot.
+    if (!trayBaseBitmap) {
       try {
         const raw = trayBaseResized.toBitmap();
         if (raw.length === TRAY_SIZE * TRAY_SIZE * 4) trayBaseBitmap = raw;
-      } catch { /* Fall back to resized base below. */ }
+      } catch { /* Fall back to the resized base below. */ }
     }
-    let built = trayBaseResized;
-    if (trayBaseBitmap) {
-      try {
-        const bitmap = Buffer.from(trayBaseBitmap);
-        paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, key);
-        built = nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
-      } catch {
-        built = trayBaseResized;
-      }
+    if (!trayBaseBitmap) return trayBaseResized;
+    try {
+      const bitmap = Buffer.from(trayBaseBitmap);
+      paintStateDot(bitmap, TRAY_SIZE, TRAY_SIZE, key);
+      const built = nativeImage.createFromBitmap(bitmap, { width: TRAY_SIZE, height: TRAY_SIZE });
+      trayIcons.set(key, built);
+      return built;
+    } catch {
+      return trayBaseResized;
     }
-    trayIcons.set(key, built);
-    return built;
   }
 
   function alertsSnoozed() {
@@ -111,7 +113,9 @@ function createTrayModule(main) {
       onReveal: ({ reused }) => {
         // A reused window may have been hidden for up to a minute; a new one
         // asks for its first snapshot itself.
-        if (reused) tray.pushFlyout(tray.flyoutSnapshot());
+        // A publish dropped while a new window was hidden before it was ready
+        // is made up here too.
+        if (reused || missedHiddenPush) tray.pushFlyout(tray.flyoutSnapshot());
         main.refresh.refreshIfStale({ trigger: REFRESH_TRIGGERS.FLYOUT_SHOW });
       },
     });
@@ -152,6 +156,8 @@ function createTrayModule(main) {
   // views for this window too. Only its own preload and flyout:* channels exist.
   /** @param {{ width: number, height: number }} size */
   function createFlyoutWindow({ width, height }) {
+    // A new window loads its own first snapshot; a miss on an earlier one is moot.
+    missedHiddenPush = false;
     const flyout = new BrowserWindow({
       width,
       height,
@@ -195,6 +201,9 @@ function createTrayModule(main) {
 
   /** @type {Set<(payload: import('../../src/types').FlyoutSnapshot) => void>} */
   const publishWaiters = new Set();
+  // Set when a publish skips a hidden flyout window, so its next reveal pushes
+  // a fresh snapshot even when that window had not finished loading.
+  let missedHiddenPush = false;
 
   /** @param {(payload: import('../../src/types').FlyoutSnapshot) => void} listener */
   function captureNextFlyout(listener) {
@@ -206,10 +215,14 @@ function createTrayModule(main) {
   function pushFlyout(current) {
     if (!current) return;
     const open = Boolean(tray.flyout?.isOpen() && tray.flyout.window());
+    if (!open && tray.flyout?.window()) missedHiddenPush = true;
     if (!open && !publishWaiters.size) return;
     const payload = flyoutPayload(current);
     if (!payload) return;
-    if (open) tray.flyout?.send('flyout:updated', payload);
+    if (open) {
+      tray.flyout?.send('flyout:updated', payload);
+      missedHiddenPush = false;
+    }
     for (const listener of publishWaiters) listener(payload);
   }
 

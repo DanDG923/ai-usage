@@ -11,6 +11,7 @@ const { writeFileAtomically } = require('./atomic-write.cjs');
 
 const MAX_INBOX_BYTES = 2 * 1024 * 1024;
 
+// Bumped whenever the script changes, so installed copies are rewritten.
 // The inbox keeps only what the app reads: the capture time, the model, the
 // limits, and the session id and API time that date them (a random id and a
 // duration; no path, prompt or cost).
