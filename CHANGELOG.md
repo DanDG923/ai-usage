@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.70 — 11 December 2026
+
+- Add GPT-6.3 Astra to Settings → API pricing. AI Usage now estimates costs for new and previously imported sessions, including cache writes, cached input and long-context requests. Any custom prices you saved for this model stay in place.
+
 ## 1.0.69
 
 - Use less memory while AI Usage sits in the tray. Token-capacity data and full dashboard snapshots are now released with the dashboard instead of staying loaded until the next collection.

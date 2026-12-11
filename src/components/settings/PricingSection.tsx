@@ -245,7 +245,7 @@ export function PricingSection({
     <SettingsSection
       id="pricing"
       title="API pricing"
-      description="USD per million tokens. Short and extended cache writes cover 5 minutes and 1 hour for Claude, or 30 minutes and 12 hours for GPT-6.2. Codex logs use the short write rate. Unpriced models appear first."
+      description="USD per million tokens. Short and extended cache writes cover 5 minutes and 1 hour for Claude, or 30 minutes and 12 hours for GPT-6.2 and GPT-6.3 Astra. Codex logs use the short write rate. Unpriced models appear first."
     >
       <SettingColumns>
         <div className="setting-col">

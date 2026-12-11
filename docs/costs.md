@@ -18,7 +18,7 @@ The **Costs** search filters model and project summaries and searches every reco
 
 ## Pricing and the catalogue
 
-Costs include every model present in the imported Codex and Claude Code token records. The built-in catalogue covers GPT-6.2 Astra and Sol alongside earlier Astra, Sol, Terra and Luna models. Claude prices include Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.5, Sonnet 5, Haiku 5.5, Haiku 4.5, Fable 5.2, Fable 5.1 and Fable 5.
+Costs include every model present in the imported Codex and Claude Code token records. The built-in catalogue covers GPT-6.3 Astra, GPT-6.2 Astra and Sol, and earlier Astra, Sol, Terra and Luna models. Claude prices include Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.5, Sonnet 5, Haiku 5.5, Haiku 4.5, Fable 5.2, Fable 5.1 and Fable 5.
 
 ### Claude models
 
@@ -29,10 +29,11 @@ Costs include every model present in the imported Codex and Claude Code token re
 
 ### OpenAI models
 
-GPT-6.2 standard API rates took effect on 17 November 2026. All prices below are USD per million tokens. [OpenAI API changelog](https://developers.openai.com/api/docs/changelog)
+Standard API rates took effect on 11 December 2026 for GPT-6.3 Astra and 17 November 2026 for GPT-6.2. All prices below are USD per million tokens. [OpenAI API changelog](https://developers.openai.com/api/docs/changelog)
 
 | Model | Input | Cached input | 30-minute cache write | 12-hour cache write | Output |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | $8 | $0.40 | $10 | $20 | $40 |
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | $8 | $0.40 | $10 | $20 | $40 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | $2 | $0.10 | $2.50 | $5 | $10 |
 
@@ -47,7 +48,7 @@ Earlier OpenAI models have the following built-in rates.
 - [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) adds $2 input, $0.10 cached input, $2.50 cache writes, and $10 output per million tokens, verified on 1 October 2026.
 - [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra), released on 26 October 2026, adds $1 input, $0.05 cached input, $1.25 cache writes, and $5 output per million tokens, verified on 30 October 2026.
 
-For GPT-6.2 Astra and Sol, GPT-6.1 Sol and Terra, GPT-6 Astra, Sol and Luna, and GPT-5.6 Sol, Terra and Luna, long-context pricing applies when a single request exceeds 272,000 input tokens, including cached prompt tokens. Above the threshold, input and cache rates double and output rates increase by 50% for the whole request.
+For GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Sol and Terra, GPT-6 Astra, Sol and Luna, and GPT-5.6 Sol, Terra and Luna, long-context pricing applies when a single request exceeds 272,000 input tokens, including cached prompt tokens. Above the threshold, input and cache rates double and output rates increase by 50% for the whole request.
 
 These are standard API-equivalent estimates, not ChatGPT subscription charges.
 
