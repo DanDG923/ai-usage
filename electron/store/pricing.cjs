@@ -69,8 +69,13 @@ const HAIKU_5_5_LONG_CONTEXT = Object.freeze({ threshold: 100_000, input: 5, out
 // read from this list.
 /** @type {readonly BuiltInPrice[]} */
 const BUILT_IN_PRICES = Object.freeze([
-  // GPT-6.2 cache retention is 30 minutes or 12 hours. Codex reports one
+  // GPT-6.3 Astra and GPT-6.2 offer 30-minute or 12-hour cache retention. Codex reports one
   // cache-write count, which the collector puts in the short-retention bucket.
+  {
+    model: 'gpt-6.3-astra',
+    input: 8, cacheWrite: 10, cacheWrite1h: 20, cacheRead: 0.4, output: 40,
+    effectiveFrom: '2026-12-11', sourceUrl: openAiModelUrl('gpt-6.3-astra'), longContext: OPENAI_LONG_CONTEXT,
+  },
   {
     model: 'gpt-6.2-astra',
     input: 8, cacheWrite: 10, cacheWrite1h: 20, cacheRead: 0.4, output: 40,

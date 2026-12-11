@@ -233,6 +233,7 @@ for (const [model, standardUsd, longUsd, effectiveFrom, inputUsd] of [
   ['gpt-6.1-terra', 0.207, 0.411502, '2026-10-26', 0.1],
   ['gpt-6.2-astra', 1.906, 3.792016, '2026-11-17', 0.8],
   ['gpt-6.2-sol', 0.4765, 0.948004, '2026-11-17', 0.2],
+  ['gpt-6.3-astra', 1.906, 3.792016, '2026-12-11', 0.8],
 ]) {
   test(`${model} prices every token category at the long-context boundary`, () => withStore((store) => {
     for (const name of [model, `${model}-${effectiveFrom.replaceAll('-', '')}`, `${model}-${effectiveFrom}`]) {

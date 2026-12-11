@@ -240,6 +240,16 @@ export const demoSnapshot: Snapshot = {
   resetCredits: 1,
   priceCatalog: [
     {
+      model: 'gpt-6.3-astra',
+      input_usd_per_million: 8,
+      cache_write_usd_per_million: 10,
+      cache_write_1h_usd_per_million: 20,
+      cache_read_usd_per_million: 0.4,
+      output_usd_per_million: 40,
+      effective_from: '2026-12-11',
+      source_url: 'https://developers.openai.com/api/docs/models/gpt-6.3-astra',
+    },
+    {
       model: 'gpt-6.2-astra',
       input_usd_per_million: 8,
       cache_write_usd_per_million: 10,
