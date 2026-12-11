@@ -16,7 +16,7 @@
 const { MAX_QUOTA_RESET_AHEAD_MS, QUOTA_CLOCK_SKEW_MS } = require('../quota-time.cjs');
 const { cachedInputInsideInput, ledgerSourceOf, providerById } = require('../providers.mjs');
 const { CONTEXT_TIER_SQL } = require('./pricing.cjs');
-const { iso, round } = require('./shared.cjs');
+const { iso, round, money, addUsd } = require('./shared.cjs');
 
 // Which usage events belong to a source's cycles: the ledger source they are
 // recorded under and, for a source that is one model family of it (Fable), a
@@ -166,7 +166,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
       windowMinutes,
       startIso: iso(startMs),
       endIso: iso(Math.min(endMs, nowMs)),
-      usd: 0,
+      costUsd: 0,
       tokens: 0,
     };
   });
@@ -193,7 +193,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
           && (previous.end === window.endIso || (previous.end.slice(0, 10) === window.endIso.slice(0, 10)
             && !store.prepare('SELECT 1 FROM usage_events WHERE source_id = ? AND occurred_at >= ? AND occurred_at < ? LIMIT 1')
               .get(eventSource, previous.end, window.endIso)))) {
-          window.usd = previous.usd;
+          window.costUsd = previous.usd;
           window.tokens = previous.tokens;
           continue;
         }
@@ -207,7 +207,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
             FROM usage_events WHERE source_id = ? AND occurred_at >= ? AND occurred_at < ? ${modelFilter}
             GROUP BY model, contextTier`).iterate(eventSource, window.startIso, window.endIso, ...modelPattern));
         for (const event of events) {
-          window.usd += store.calculateCost(event).actualUsd;
+          addUsd(window, store.calculateCost(event).actualUsd);
           // Codex reports cached input as a subset of input; Claude reports it
           // separately. Same rule as buildCostAnalytics so the two tables agree.
           window.tokens += cachedInputInsideInput(event.source_id)
@@ -216,13 +216,13 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
               + Number(event.cache_write_input_tokens) + Number(event.output_tokens);
         }
         if (cache) {
-          cache.set(key, { revision, end: window.endIso, usd: window.usd, tokens: window.tokens });
+          cache.set(key, { revision, end: window.endIso, usd: window.costUsd, tokens: window.tokens });
           if (cache.size > 96) cache.delete(cache.keys().next().value);
         }
       }
     });
   }
-  return windows.map(({ row, endMs, windowMinutes, startIso, usd, tokens }) => ({
+  return windows.map(({ row, endMs, windowMinutes, startIso, costUsd, tokens }) => ({
     resetsAt: row.resets_at,
     endsAt: iso(endMs),
     startsAt: startIso,
@@ -232,7 +232,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
     firstObservedAt: row.first_observed_at,
     lastObservedAt: row.last_observed_at,
     current: endMs > nowMs,
-    cost: round(usd * rate, 2),
+    cost: money(costUsd, rate),
     tokens,
   }));
 }

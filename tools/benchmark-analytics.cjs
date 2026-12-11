@@ -13,6 +13,7 @@ const count = Number(process.argv[2] || 30_000);
 if (!Number.isSafeInteger(count) || count < 1 || count > 1_000_000) {
   throw new Error('Choose between 1 and 1000000 synthetic records.');
 }
+const unique = process.argv.includes('--unique');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-benchmark-'));
 const store = new UsageStore(':memory:', root);
 const now = Date.parse('2026-09-04T12:00:00Z');
@@ -26,7 +27,7 @@ try {
         sourceId: index % 2 ? 'claude' : 'codex',
         occurredAt: new Date(now - (index + 1) * (28 * 86_400_000 / count)).toISOString(),
         model: models[index % models.length],
-        sessionId: `session-${index % 200}`,
+        sessionId: `session-${unique ? index : index % 200}`,
         project: `synthetic-project-${index % 20}`,
         inputTokens: 1_000 + index % 100,
         cachedInputTokens: 200,
@@ -82,6 +83,10 @@ try {
   }
   const snapshotCached = measure(() => store.getDashboardSnapshot(30, now));
   if (snapshotCached.resultSha256 !== snapshotUncachedCycles.resultSha256) throw new Error('Cached snapshot differs from uncached cycles.');
+  // Run with --expose-gc for a retained JS heap measurement. Use
+  // --unique to stress the case where every event needs its own session.
+  global.gc?.();
+  const retainedHeapMiB = global.gc ? Number((process.memoryUsage().heapUsed / 1048576).toFixed(2)) : null;
   const sessionSearch = measure(() => store.getSessionPage({ days: 30, query: 'synthetic-project-0', pageSize: 10 }, now));
   const afterStatusWrite = measure(() => {
     store.setSourceStatus('codex', 'connected', 'Synthetic status-only refresh.');
@@ -128,7 +133,7 @@ try {
     throw new Error('Incremental refresh differs from a cold dashboard.');
   }
   console.log(JSON.stringify({
-    records: count,
+    records: count, uniqueSessions: unique, retainedHeapMiB,
     coldDashboard, singleEvent, quotaOnly, trayCopy,
     node: process.version,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,

@@ -50,6 +50,7 @@
  * @property {number} cacheWrite1hInputTokens
  * @property {number} outputTokens
  * @property {number} reasoningOutputTokens
+ * @property {number} [correction]
  * @property {number} costUsd
  * @property {{ input: number, cacheRead: number, cacheWrite5m: number, cacheWrite1h: number, output: number }} breakdownUsd
  * @property {number} coveredTokens
@@ -67,13 +68,13 @@
  * @typedef {{ project: string | null, costUsd: number, totalTokens: number, coveredTokens: number, sessions: Set<string>, sources: Set<string>, lastActivity: IsoTime }} ProjectTotals
  */
 /**
- * @typedef {{ sourceId: string, sessionId: string, model: string, project: string | null, occurredAt: IsoTime, totalTokens: number, costUsd: number, coveredTokens: number }} SessionTotals
+ * @typedef {{ sourceId: string, sessionId: string, model: string, project: string | null, occurredAt: IsoTime, totalTokens: number, costUsd: number, correction?: number, coveredTokens: number }} SessionTotals
  */
 
 const { periodStart } = require('../time.cjs');
 const { TaskUsage } = require('../task-usage.cjs');
 const { CLAUDE, CODEX, cachedInputInsideInput, providerById } = require('../providers.mjs');
-const { DAY_MS, iso, round, dateKey, createLocalPartsLookup, WEEKDAY_INDEX } = require('./shared.cjs');
+const { DAY_MS, iso, round, money, addUsd, dateKey, createLocalPartsLookup, WEEKDAY_INDEX } = require('./shared.cjs');
 const { CONTEXT_TIER_SQL } = require('./pricing.cjs');
 
 // About a megabyte of ledger CSV is written at a time.
@@ -235,7 +236,14 @@ function addTier(tiers, row) {
   const key = row.source_id + '|' + row.contextTier + '|' + (row.model == null ? '-' : '+' + row.model);
   const prev = tiers.get(key);
   if (!prev) {
-    tiers.set(key, { ...row });
+    tiers.set(key, {
+      source_id: row.source_id, model: row.model, contextTier: row.contextTier,
+      input_tokens: row.input_tokens, cached_input_tokens: row.cached_input_tokens,
+      cache_write_input_tokens: row.cache_write_input_tokens,
+      cache_write_5m_input_tokens: row.cache_write_5m_input_tokens,
+      cache_write_1h_input_tokens: row.cache_write_1h_input_tokens,
+      output_tokens: row.output_tokens, reasoning_output_tokens: row.reasoning_output_tokens,
+    });
     return;
   }
   prev.input_tokens += row.input_tokens;
@@ -256,12 +264,6 @@ function priceTiers(store, tiers) {
   });
 }
 
-/** @param {number} usd @param {number} rate */
-function money(usd, rate) {
-  const amount = usd * rate;
-  return round(amount + Math.abs(amount) * Number.EPSILON, 2);
-}
-
 /** @param {import('../store.cjs').Store} store @param {number} days @param {Settings} settings @param {Ms} nowMs */
 function summaryCosts(store, days, settings, nowMs) {
   const tiers = new Map();
@@ -271,14 +273,15 @@ function summaryCosts(store, days, settings, nowMs) {
       GROUP BY source_id, model, contextTier`).iterate(iso(periodStart(days, nowMs)), iso(nowMs)))) {
     addTier(tiers, event);
   }
-  let usd = 0, isLowerBound = false;
+  const total = { costUsd: 0 };
+  let isLowerBound = false;
   store.withPriceCache(() => {
     for (const { cost, eventTokens } of priceTiers(store, tiers)) {
-      usd += cost.actualUsd;
+      addUsd(total, cost.actualUsd);
       if (!cost.covered && eventTokens > 0) isLowerBound = true;
     }
   });
-  return { periodDays: days, currency: settings.currency, actual: money(usd, settings.usdToCurrency || 1), isLowerBound };
+  return { periodDays: days, currency: settings.currency, actual: money(total.costUsd, settings.usdToCurrency || 1), isLowerBound };
 }
 
 /** @param {import('../store.cjs').Store} store @param {IsoTime} since @param {IsoTime} until @param {string} timeZone
@@ -327,14 +330,14 @@ function* analyticsDays(store, since, until, timeZone) {
 function aggregateDay(store, events, timeZone) {
   /** @type {Map<string, Tier>} */
   const tiers = new Map();
-  /** @type {Map<string, { date: string, codexUsd: number, claudeUsd: number }>} */
+  /** @type {Map<string, { date: string, codexUsd: { costUsd: number }, claudeUsd: { costUsd: number } }>} */
   const byDayMap = new Map();
   /** @type {Map<string, ProjectTotals>} */
   const byProjectMap = new Map();
   /** @type {Map<string, SessionTotals>} */
   const sessionMap = new Map();
   const taskUsage = new TaskUsage();
-  const activityUsd = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0));
+  const activityUsd = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ costUsd: 0 })));
   const localPartsOf = createLocalPartsLookup(timeZone);
   let requestCount = 0;
 
@@ -348,11 +351,10 @@ function aggregateDay(store, events, timeZone) {
     // The chart and activity grid share one local-time conversion per row.
     const parts = localPartsOf(event.occurred_at);
     const day = `${parts.year}-${parts.month}-${parts.day}`;
-    const dayRow = byDayMap.get(day) || { date: day, codexUsd: 0, claudeUsd: 0 };
-    if (event.source_id === CODEX.ledgerSource) dayRow.codexUsd += cost.actualUsd;
-    else dayRow.claudeUsd += cost.actualUsd;
+    const dayRow = byDayMap.get(day) || { date: day, codexUsd: { costUsd: 0 }, claudeUsd: { costUsd: 0 } };
+    addUsd(event.source_id === CODEX.ledgerSource ? dayRow.codexUsd : dayRow.claudeUsd, cost.actualUsd);
     byDayMap.set(day, dayRow);
-    activityUsd[WEEKDAY_INDEX[parts.weekday] ?? 0][Number(parts.hour) % 24] += cost.actualUsd;
+    addUsd(activityUsd[WEEKDAY_INDEX[parts.weekday] ?? 0][Number(parts.hour) % 24], cost.actualUsd);
 
     const projectKey = event.project || '';
     const projectRow = byProjectMap.get(projectKey) || {
@@ -364,7 +366,7 @@ function aggregateDay(store, events, timeZone) {
       sources: new Set(),
       lastActivity: event.occurred_at,
     };
-    projectRow.costUsd += cost.actualUsd;
+    addUsd(projectRow, cost.actualUsd);
     projectRow.totalTokens += eventTokens;
     if (cost.covered) projectRow.coveredTokens += eventTokens;
     projectRow.sessions.add(`${event.source_id}|${event.session_id || event.event_key}`);
@@ -384,7 +386,7 @@ function aggregateDay(store, events, timeZone) {
       coveredTokens: 0,
     };
     session.totalTokens += eventTokens;
-    session.costUsd += cost.actualUsd;
+    addUsd(session, cost.actualUsd);
     if (cost.covered) session.coveredTokens += eventTokens;
     if (event.occurred_at > session.occurredAt) session.occurredAt = event.occurred_at;
     if (!session.project && event.project) session.project = event.project;
@@ -413,20 +415,20 @@ function buildAnalytics(store, days, settings, nowMs) {
     // A UTC day can overlap two local dates. Merge by the rendered date.
     for (const [date, row] of day.byDayMap) {
       const prev = byDayMap.get(date);
-      if (!prev) byDayMap.set(date, { ...row });
+      if (!prev) byDayMap.set(date, { date, codexUsd: { ...row.codexUsd }, claudeUsd: { ...row.claudeUsd } });
       else {
-        prev.codexUsd += row.codexUsd;
-        prev.claudeUsd += row.claudeUsd;
+        addUsd(prev.codexUsd, row.codexUsd.costUsd);
+        addUsd(prev.claudeUsd, row.claudeUsd.costUsd);
       }
     }
     for (let d = 0; d < 7; d += 1) {
-      for (let h = 0; h < 24; h += 1) activityUsd[d][h] += day.activityUsd[d][h];
+      for (let h = 0; h < 24; h += 1) addUsd(activityUsd[d][h], day.activityUsd[d][h].costUsd);
     }
     for (const [key, row] of day.sessionMap) {
       const prev = sessionMap.get(key);
       if (!prev) sessionMap.set(key, { ...row });
       else {
-        prev.costUsd += row.costUsd;
+        addUsd(prev, row.costUsd);
         prev.totalTokens += row.totalTokens;
         prev.coveredTokens += row.coveredTokens;
         prev.occurredAt = row.occurredAt;
@@ -437,7 +439,7 @@ function buildAnalytics(store, days, settings, nowMs) {
       const prev = byProjectMap.get(key);
       if (!prev) byProjectMap.set(key, { ...row, sessions: new Set(row.sessions), sources: new Set(row.sources) });
       else {
-        prev.costUsd += row.costUsd;
+        addUsd(prev, row.costUsd);
         prev.totalTokens += row.totalTokens;
         prev.coveredTokens += row.coveredTokens;
         prev.lastActivity = row.lastActivity;
@@ -450,8 +452,8 @@ function buildAnalytics(store, days, settings, nowMs) {
   const byModelMap = new Map();
   /** @type {Map<string, CostAnalytics['unpricedModels'][number]>} */
   const unpricedModelsMap = new Map();
-  let actualUsd = 0;
-  let withoutCacheUsd = 0;
+  const actual = { costUsd: 0 };
+  const withoutCache = { costUsd: 0 };
   let coveredTokens = 0;
   let totalTokens = 0;
   for (const { event, cost, eventTokens } of priceTiers(store, tiers)) {
@@ -470,8 +472,8 @@ function buildAnalytics(store, days, settings, nowMs) {
       unpriced.tokens += eventTokens;
       unpricedModelsMap.set(unpricedKey, unpriced);
     }
-    actualUsd += cost.actualUsd;
-    withoutCacheUsd += cost.withoutCacheUsd;
+    addUsd(actual, cost.actualUsd);
+    addUsd(withoutCache, cost.withoutCacheUsd);
     const key = `${event.source_id}|${event.model || 'Unknown'}`;
     const model = byModelMap.get(key) || {
       sourceId: event.source_id,
@@ -498,7 +500,7 @@ function buildAnalytics(store, days, settings, nowMs) {
     model.cacheWrite1hInputTokens += Number(event.cache_write_1h_input_tokens);
     model.outputTokens += Number(event.output_tokens);
     model.reasoningOutputTokens += Number(event.reasoning_output_tokens);
-    model.costUsd += cost.actualUsd;
+    addUsd(model, cost.actualUsd);
     if (cost.breakdownUsd) {
       model.breakdownUsd.input += cost.breakdownUsd.input;
       model.breakdownUsd.cacheRead += cost.breakdownUsd.cacheRead;
@@ -511,10 +513,12 @@ function buildAnalytics(store, days, settings, nowMs) {
     byModelMap.set(key, model);
   }
 
+  const actualUsd = actual.costUsd;
+  const withoutCacheUsd = withoutCache.costUsd;
   const rate = Number(settings.usdToCurrency || 1);
   /** @param {number} value */
   const toCurrency = (value) => money(value, rate);
-  const byModel = [...byModelMap.values()].map((row) => ({
+  const byModel = [...byModelMap.values()].map(({ correction: _correction, ...row }) => ({
     ...row,
     totalTokens: row.totalTokens,
     cost: toCurrency(row.costUsd),
@@ -528,13 +532,13 @@ function buildAnalytics(store, days, settings, nowMs) {
   })).sort((a, b) => b.cost - a.cost);
   const chart = [...byDayMap.values()].map((row) => ({
     date: row.date,
-    codex: toCurrency(row.codexUsd),
-    claude: toCurrency(row.claudeUsd),
+    codex: toCurrency(row.codexUsd.costUsd),
+    claude: toCurrency(row.claudeUsd.costUsd),
   }));
   const sessions = [...sessionMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || b.occurredAt.localeCompare(a.occurredAt)
       || a.sourceId.localeCompare(b.sourceId) || a.sessionId.localeCompare(b.sessionId) || a.model.localeCompare(b.model))
-    .map((row) => ({ ...row, cost: toCurrency(row.costUsd), coverage: row.totalTokens ? row.coveredTokens / row.totalTokens : 0 }));
+    .map(({ correction: _correction, ...row }) => ({ ...row, cost: toCurrency(row.costUsd), coverage: row.totalTokens ? row.coveredTokens / row.totalTokens : 0 }));
   const byProject = [...byProjectMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || String(a.project || '').localeCompare(String(b.project || '')))
     .map((row) => ({
@@ -570,7 +574,7 @@ function buildAnalytics(store, days, settings, nowMs) {
       byProject,
       chart,
       sessions: sessions.slice(0, 8),
-      activityGrid: activityUsd.map((row) => row.map((value) => toCurrency(value))),
+      activityGrid: activityUsd.map((row) => row.map((value) => toCurrency(value.costUsd))),
     },
   };
 }

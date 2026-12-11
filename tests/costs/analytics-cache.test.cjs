@@ -439,19 +439,22 @@ test('failed restore cursor invalidation rolls back newly restored evidence and 
 
 test('Astra half cents and copied totals do not depend on session grouping', t => {
   const store = fixture(t);
-  for (const separate of [true, false]) {
+  for (const [count, expected] of [[211, 1.06], [213, 1.07]]) for (const separate of [true, false]) {
     store.transaction(() => {
-      for (let i = 0; i < 211; i++) {
+      for (let i = 0; i < count; i++) {
         store.recordUsageEvent({ eventKey: 'tiny-' + i, sourceId: 'codex',
           model: 'gpt-6.3-astra', sessionId: separate ? 's' + i : 'single',
           occurredAt: new Date(NOW - 1000 + i).toISOString(), inputTokens: 625 });
       }
     });
     const result = costs(store);
-    assert.equal(result.actual, 1.06);
-    assert.equal(result.byModel[0].cost, 1.06);
-    assert.equal(result.requestCount, 211);
-    assert.equal(store.summaryCosts(7, store.getSettings(), NOW).actual, 1.06);
+    assert.equal(result.actual, expected);
+    assert.equal(result.byModel[0].cost, expected);
+    assert.equal(result.byProject[0].cost, expected);
+    assert.equal(result.chart[0].codex, expected);
+    assert.deepEqual(result.activityGrid.flat().filter(Boolean), [expected]);
+    assert.equal(result.requestCount, count);
+    assert.equal(store.summaryCosts(7, store.getSettings(), NOW).actual, expected);
   }
 });
 
@@ -556,4 +559,13 @@ test('capacity learning waits for a calibration interval before loading the ledg
   const capacity = store.getDashboardSnapshot(7, NOW).quotas.codex.tokenCapacity;
   assert.equal(capacity.status, 'learning');
   assert.equal(store.tokenCapacityEvidenceCache.size, 0);
+});
+
+test('cycles and dashboard round a half-cent identically', t => {
+  const store = fixture(t);
+  reading(store, { sourceId: 'codex', bucketId: 'codex:weekly' });
+  store.recordUsageEvent({ eventKey: 'half', sourceId: 'codex', model: 'gpt-6.3-astra',
+    occurredAt: new Date(NOW - 1).toISOString(), inputTokens: 266875 });
+  assert.equal(costs(store).actual, 2.14);
+  assert.equal(cycles(store, NOW, store.getSettings(), 'codex', 'codex:weekly')[0].cost, 2.14);
 });

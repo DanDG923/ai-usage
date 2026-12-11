@@ -1,5 +1,6 @@
 'use strict';
 
+const { addUsd } = require('./store/shared.cjs');
 const { cachedInputInsideInput } = require('./providers.mjs');
 
 /** @typedef {import('./types').IsoTime} IsoTime */
@@ -15,6 +16,7 @@ const { cachedInputInsideInput } = require('./providers.mjs');
  * @property {number} reasoningOutputTokens
  * @property {number} totalTokens
  * @property {number} usageCount
+ * @property {number} [correction]
  * @property {number} costUsd
  * @property {number} coveredTokens
  * @property {IsoTime | null} startedAt
@@ -137,7 +139,7 @@ function usageKey(...parts) {
 function emptyUsage() {
   return { inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0,
     outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0,
-    usageCount: 0, costUsd: 0, coveredTokens: 0, startedAt: null, occurredAt: null };
+    usageCount: 0, costUsd: 0, correction: 0, coveredTokens: 0, startedAt: null, occurredAt: null };
 }
 
 /**
@@ -146,7 +148,8 @@ function emptyUsage() {
  */
 function mergeUsage(target, value) {
   for (const field of /** @type {const} */ (['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens',
-    'reasoningOutputTokens', 'totalTokens', 'usageCount', 'costUsd', 'coveredTokens'])) target[field] += value[field];
+    'reasoningOutputTokens', 'totalTokens', 'usageCount', 'coveredTokens'])) target[field] += value[field];
+  addUsd(target, value.costUsd);
   // Only usage that has happened is merged in, so `value` has both its times.
   if (!target.startedAt || /** @type {IsoTime} */ (value.startedAt) < target.startedAt) target.startedAt = value.startedAt;
   if (!target.occurredAt || /** @type {IsoTime} */ (value.occurredAt) > target.occurredAt) target.occurredAt = value.occurredAt;
@@ -250,7 +253,7 @@ class TaskUsage {
      * @template {UsageTotals} T
      * @param {T} row
      */
-    const convert = (row) => ({ ...row, cost: row.costUsd * rate,
+    const convert = ({ correction: _correction, ...row }) => ({ ...row, cost: row.costUsd * rate,
       coverage: row.totalTokens ? row.coveredTokens / row.totalTokens : 0,
       activitySpanMs: row.usageCount > 1 ? Date.parse(/** @type {IsoTime} */ (row.occurredAt)) - Date.parse(/** @type {IsoTime} */ (row.startedAt)) : null });
     for (const row of this.rows.values()) {
