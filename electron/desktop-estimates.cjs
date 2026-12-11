@@ -230,35 +230,41 @@ function desktopAnalytics(store, days, settings, nowMs) {
  */
 function buildDesktopAnalytics(store, days, settings, nowMs) {
   const period = [new Date(periodStart(days, nowMs)).toISOString(), new Date(nowMs).toISOString()];
-  // The query leaves out estimatedCost; the loop below gives every row one.
-  const rows = /** @type {DesktopEstimates['byModel']} */ (store.prepare(`SELECT model, model_origin AS modelOrigin, COUNT(*) AS replies,
-    SUM(input_tokens) AS inputTokens, SUM(output_tokens) AS outputTokens,
-    SUM(CASE WHEN excluded_content OR input_missing THEN 1 ELSE 0 END) AS incompleteReplies
-    FROM desktop_chat_estimates WHERE occurred_at >= ? AND occurred_at <= ? GROUP BY model, model_origin
-    ORDER BY replies DESC, model, model_origin`).all(...period));
-  // Each reply is priced by the rate card its own prompt selects, as recorded
-  // requests are, so replies are summed within a long-context tier, never
-  // across one. The visible prompt is all an estimate knows of a reply's
-  // prompt; earlier turns could only raise its tier.
+  // Price each tier once and fold its counts into the same per-model result.
   const { contextTierSql } = require('./store.cjs');
-  // null once any tier of the model has no price.
-  /** @type {Map<string, number | null>} */
-  const usdByModel = new Map();
-  for (const tier of /** @type {IterableIterator<{ model: string | null, modelOrigin: string, contextTier: number, input_tokens: number, output_tokens: number }>} */ (store.prepare(`SELECT model, model_origin AS modelOrigin, ${contextTierSql('input_tokens')} AS contextTier,
-    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
-    FROM desktop_chat_estimates WHERE occurred_at >= ? AND occurred_at <= ? GROUP BY model, model_origin, contextTier`).iterate(...period))) {
-    const cost = store.calculateCost({ ...tier, source_id: CLAUDE.ledgerSource });
-    const key = `${tier.model}|${tier.modelOrigin}`;
-    usdByModel.set(key, cost.covered ? (usdByModel.get(key) ?? 0) + cost.actualUsd : null);
-  }
   const conversion = settings.currency === 'USD' ? 1 : settings.usdToCurrency;
+  /** @typedef {DesktopEstimates['byModel'][number]} ModelEstimate */
+  /** @type {Map<string, ModelEstimate>} */
+  const grouped = new Map();
+  /** @typedef {Pick<ModelEstimate, 'model' | 'modelOrigin' | 'replies' | 'incompleteReplies'> & {contextTier: number, input_tokens: number, output_tokens: number}} Tier */
+  const tiers = /** @type {Iterable<Tier>} */ (store.prepare(`SELECT model, model_origin AS modelOrigin,
+    ${contextTierSql('input_tokens')} AS contextTier, COUNT(*) AS replies,
+    SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+    SUM(CASE WHEN excluded_content OR input_missing THEN 1 ELSE 0 END) AS incompleteReplies
+    FROM desktop_chat_estimates WHERE occurred_at >= ? AND occurred_at <= ?
+    GROUP BY model, model_origin, contextTier ORDER BY model, model_origin, contextTier`).iterate(...period));
+  for (const tier of tiers) {
+    const key = JSON.stringify([tier.model, tier.modelOrigin]);
+    const row = grouped.get(key) || { model: tier.model, modelOrigin: tier.modelOrigin,
+      replies: 0, inputTokens: 0, outputTokens: 0, incompleteReplies: 0, estimatedCost: 0 };
+    row.replies += tier.replies;
+    row.inputTokens += tier.input_tokens;
+    row.outputTokens += tier.output_tokens;
+    row.incompleteReplies += tier.incompleteReplies;
+    const cost = store.calculateCost({ ...tier, source_id: CLAUDE.ledgerSource });
+    row.estimatedCost = cost.covered && row.estimatedCost != null ? row.estimatedCost + cost.actualUsd : null;
+    grouped.set(key, row);
+  }
+  // Preserve the SQL model order for tied counts.
+  const rows = [...grouped.values()].sort((a, b) => b.replies - a.replies);
   let estimatedUsd = 0;
   let unpricedReplies = 0;
   for (const row of rows) {
-    const usd = usdByModel.get(`${row.model}|${row.modelOrigin}`) ?? null;
-    row.estimatedCost = usd === null ? null : usd * conversion;
-    if (usd === null) unpricedReplies += row.replies;
-    else estimatedUsd += usd;
+    if (row.estimatedCost == null) unpricedReplies += row.replies;
+    else {
+      estimatedUsd += row.estimatedCost;
+      row.estimatedCost *= conversion;
+    }
   }
   return { periodDays: days, currency: settings.currency, estimatedCost: estimatedUsd * conversion,
     unpricedReplies, replies: rows.reduce((sum, row) => sum + row.replies, 0), byModel: rows,

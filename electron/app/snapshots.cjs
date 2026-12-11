@@ -36,9 +36,15 @@ function createSnapshotsModule(main) {
     snapshots.cachedSnapshot = null;
   }
 
+  /** @param {number} now */
+  function fresh(now) {
+    const cached = snapshots.cachedSnapshot;
+    return cached && cached.days === snapshots.periodDays && now >= cached.at && now - cached.at < SNAPSHOT_TTL_MS;
+  }
+
   function snapshot() {
     const now = Date.now();
-    if (snapshots.cachedSnapshot && snapshots.cachedSnapshot.days === snapshots.periodDays && now - snapshots.cachedSnapshot.at < SNAPSHOT_TTL_MS) {
+    if (snapshots.cachedSnapshot && fresh(now)) {
       return snapshots.cachedSnapshot.value;
     }
     const value = main.store.getDashboardSnapshot(snapshots.periodDays, now);
@@ -52,7 +58,8 @@ function createSnapshotsModule(main) {
   }
 
   function patchSnapshotSettings() {
-    if (snapshots.cachedSnapshot && snapshots.cachedSnapshot.days === snapshots.periodDays && Date.now() - snapshots.cachedSnapshot.at < SNAPSHOT_TTL_MS) {
+    const now = Date.now();
+    if (snapshots.cachedSnapshot && fresh(now)) {
       snapshots.cachedSnapshot.value = { ...snapshots.cachedSnapshot.value, settings: main.store.getSettings() };
       snapshots.lastFullSnapshot = snapshots.cachedSnapshot.value;
       return snapshots.cachedSnapshot.value;

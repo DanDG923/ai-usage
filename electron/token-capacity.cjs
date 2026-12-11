@@ -272,7 +272,7 @@ function roundedTokens(value, direction = 'round') {
   return Math[direction](value / step) * step;
 }
 
-/** @param {{ sourceId?: string, bucketId?: string, observations?: ObservationRow[], events?: TokenEventRow[], nowMs?: number, excludedDates?: string[], allowanceChanges?: AllowanceChange[] }} [evidence] */
+/** @param {{ sourceId?: string, bucketId?: string, observations?: ObservationRow[], events?: TokenEventRow[] | (() => TokenEventRow[]), nowMs?: number, excludedDates?: string[], allowanceChanges?: AllowanceChange[] }} [evidence] */
 function estimateTokenCapacity({ sourceId, bucketId, observations = [], events = [], nowMs = Date.now(), excludedDates = [], allowanceChanges = [] } = {}) {
   /** @type {import('../src/types').TokenCapacityEstimate} */
   const result = { status: 'unavailable', reason: null, weeklyTokens: null, weeklyRange: null,
@@ -397,7 +397,9 @@ function estimateTokenCapacity({ sourceId, bucketId, observations = [], events =
     return result;
   }
 
-  const ledger = (Array.isArray(events) ? events : []).map((row) => normalizeEvent(row, scope, nowMs))
+  // Defer the SQLite history read until we have intervals to match.
+  const rows = typeof events === 'function' ? events() : events;
+  const ledger = (Array.isArray(rows) ? rows : []).map((row) => normalizeEvent(row, scope, nowMs))
     .filter(present).sort((a, b) => a.at - b.at);
   const matched = [];
   let cursor = 0, missing = false, invalid = false;

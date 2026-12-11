@@ -170,12 +170,33 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
       tokens: 0,
     };
   });
-  // One grouped aggregate query per window under a shared price cache sums
+  // A reading can change the peak without changing a single token. Reuse
+  // amounts only within the exact cycle bounds and the same price revision.
+  // Day revisions catch imports, corrections, moves and deletions on any connection.
+  const cache = store.db.isTransaction ? null : store.cycleCostCache;
+  const price = cache && /** @type {{ revision: number } | undefined} */ (
+    store.prepare("SELECT revision FROM analytics_revisions WHERE domain = 'price'").get())?.revision;
+  // One grouped aggregate query per changed window under a shared price cache sums
   // each model and context tier once. Timestamps are normalised ISO strings,
   // matching the text range bounds in the query.
   if (windows.length) {
     store.withPriceCache(() => {
       for (const window of windows) {
+        const key = JSON.stringify([sourceId, window.startIso, window.endMs, price]);
+        const revision = cache && /** @type {{ revision: number }} */ (store.prepare(
+          'SELECT COALESCE(SUM(revision), 0) AS revision FROM analytics_day_revisions WHERE day BETWEEN ? AND ?')
+          .get(window.startIso.slice(0, 10), window.endIso.slice(0, 10))).revision;
+        const previous = cache?.get(key);
+        // Only advance a moving end within the same day. An imported future
+        // event enters at the exclusive boundary even without a new write.
+        if (previous && previous.revision === revision && previous.end <= window.endIso
+          && (previous.end === window.endIso || (previous.end.slice(0, 10) === window.endIso.slice(0, 10)
+            && !store.prepare('SELECT 1 FROM usage_events WHERE source_id = ? AND occurred_at >= ? AND occurred_at < ? LIMIT 1')
+              .get(eventSource, previous.end, window.endIso)))) {
+          window.usd = previous.usd;
+          window.tokens = previous.tokens;
+          continue;
+        }
         const events = /** @type {IterableIterator<TierUsage>} */ (store.prepare(`SELECT source_id, model,
             ${CONTEXT_TIER_SQL} AS contextTier,
             SUM(input_tokens) AS input_tokens, SUM(cached_input_tokens) AS cached_input_tokens,
@@ -193,6 +214,10 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
             ? Number(event.input_tokens) + Number(event.cache_write_input_tokens) + Number(event.output_tokens)
             : Number(event.input_tokens) + Number(event.cached_input_tokens)
               + Number(event.cache_write_input_tokens) + Number(event.output_tokens);
+        }
+        if (cache) {
+          cache.set(key, { revision, end: window.endIso, usd: window.usd, tokens: window.tokens });
+          if (cache.size > 96) cache.delete(cache.keys().next().value);
         }
       }
     });

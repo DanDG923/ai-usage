@@ -436,3 +436,124 @@ test('failed restore cursor invalidation rolls back newly restored evidence and 
   assert.deepEqual(store.getImportedFile(file), before);
   assert.equal(costs(store), originalCosts);
 });
+
+test('Astra half cents and copied totals do not depend on session grouping', t => {
+  const store = fixture(t);
+  for (const separate of [true, false]) {
+    store.transaction(() => {
+      for (let i = 0; i < 211; i++) {
+        store.recordUsageEvent({ eventKey: 'tiny-' + i, sourceId: 'codex',
+          model: 'gpt-6.3-astra', sessionId: separate ? 's' + i : 'single',
+          occurredAt: new Date(NOW - 1000 + i).toISOString(), inputTokens: 625 });
+      }
+    });
+    const result = costs(store);
+    assert.equal(result.actual, 1.06);
+    assert.equal(result.byModel[0].cost, 1.06);
+    assert.equal(result.requestCount, 211);
+    assert.equal(store.summaryCosts(7, store.getSettings(), NOW).actual, 1.06);
+  }
+});
+
+test('clipboard totals agree across tiers, time bounds, custom prices, FX and missing coverage', t => {
+  const store = fixture(t);
+  for (const [key, model, tokens, at] of [
+    ['short', 'gpt-6.3-astra', 272000, NOW], ['long', 'gpt-6.3-astra', 272001, NOW],
+    ['dated', 'gpt-6.3-astra-20261211', 280000, NOW - DAY], ['unknown', null, 4, NOW + 1],
+    ['earlier', 'unpriced', 150, NOW - 8 * DAY],
+  ]) store.recordUsageEvent({ eventKey: key, sourceId: 'codex', model, inputTokens: tokens,
+    cachedInputTokens: 2, occurredAt: new Date(at).toISOString(), outputTokens: 100 });
+  event(store, 'other', NOW - DAY);
+  store.updatePrice({ model: 'gpt-6.3-astra', inputUsdPerMillion: 3.12345, cacheWriteUsdPerMillion: 4,
+    cacheWrite1hUsdPerMillion: 6, cacheReadUsdPerMillion: 0.17, outputUsdPerMillion: 15 });
+  for (const at of [NOW, NOW + 1]) {
+    const settings = { ...store.getSettings(), currency: 'GBP', usdToCurrency: 0.736 };
+    const { actual, currency, periodDays, isLowerBound } = costs(store, at, 7, settings);
+    assert.equal(isLowerBound, at > NOW);
+    assert.deepEqual(store.summaryCosts(7, settings, at), { actual, currency, periodDays, isLowerBound });
+  }
+});
+
+test('daily summaries retain cross-day task ancestry and invalidate only affected days', t => {
+  const store = fixture(t);
+  const add = (key, sessionId, parentSessionId, at) => store.recordUsageEvent({
+    eventKey: key, sourceId: 'codex', sessionId, project: 'project', model: 'gpt-6.3-astra',
+    occurredAt: new Date(at).toISOString(), inputTokens: 500, metadata: { taskId: 'one',
+      parentSessionId, agentId: sessionId, agentKind: parentSessionId ? 'subagent' : 'main' } });
+  add('grand', 'grand', 'child', NOW - DAY * 2);
+  add('child', 'child', 'root', NOW - DAY);
+  add('root', 'root', null, NOW - 1);
+  const settings = store.getSettings();
+  const first = store.getAnalytics(7, settings, NOW);
+  const oldDay = store.analyticsDayCache.get('2026-09-03').summary;
+  assert.equal(first.tasks.length, 1);
+  assert.equal(first.tasks[0].subagentCount, 2);
+  add('later', 'child', 'root', NOW);
+  const updated = store.getAnalytics(7, settings, NOW);
+  assert.equal(store.analyticsDayCache.get('2026-09-03').summary, oldDay);
+  assert.equal(first.tasks[0].usageCount, 3);
+  assert.equal(updated.tasks[0].usageCount, 4);
+  assert.equal(updated.tasks[0].activitySpanMs, 2 * DAY);
+  assert.equal(updated.costs.byProject[0].sessionCount, 3);
+  assert.deepEqual(updated, store.transaction(() => store.getAnalytics(7, settings, NOW)));
+  store.db.exec("UPDATE usage_events SET input_tokens = 1000 WHERE event_key = 'grand'");
+  assert.equal(costs(store).totalTokens, 2500);
+  assert.notEqual(store.analyticsDayCache.get('2026-09-03').summary, oldDay);
+  assert.deepEqual(store.getAnalytics(7, settings, NOW), store.transaction(() => store.getAnalytics(7, settings, NOW)));
+});
+
+test('a fresh peak reuses cycle amounts but corrections, boundaries and future events count', t => {
+  const store = fixture(t);
+  reading(store);
+  reading(store, { at: NOW - 7 * DAY, reset: NOW - 6 * DAY });
+  event(store, 'first', NOW - 7 * DAY);
+  event(store, 'second', NOW - 100);
+  event(store, 'pending', NOW + 100);
+  let scans = 0;
+  const prepare = store.prepare;
+  store.prepare = function (sql) {
+    if (sql.includes('GROUP BY model, contextTier')) scans++;
+    return prepare.call(this, sql);
+  };
+  assert.equal(cycles(store).length, 2);
+  assert.equal(scans, 2);
+  reading(store, { used: 37 });
+  assert.equal(cycles(store, NOW + 50)[0].peakUsedPercent, 37);
+  assert.equal(scans, 2);
+  assert.equal(cycles(store, NOW + 101)[0].cost, 2);
+  assert.equal(scans, 3);
+  event(store, 'first', NOW - 7 * DAY, 500000);
+  assert.equal(cycles(store, NOW + 101)[1].cost, 5);
+  assert.equal(scans, 4);
+  store.releaseDashboardCaches();
+  assert.equal(store.cycleCostCache.size, 0);
+});
+
+test('Fable activity advances through time, handles future records and ignores rolled-back writes', t => {
+  const store = fixture(t);
+  const quota = { resetsAt: new Date(NOW + DAY).toISOString() };
+  const read = at => store.getFableActivity(quota, store.getSettings(), at);
+  event(store, 'first', NOW - 100);
+  event(store, 'future', NOW + 10);
+  const first = read(NOW);
+  assert.equal(read(NOW + 9).models, first.models);
+  assert.equal(read(NOW + 9).through, new Date(NOW + 9).toISOString());
+  assert.equal(read(NOW + 10).models[0].requests, 2);
+  assert.equal(read(NOW).models[0].requests, 1);
+  assert.throws(() => store.transaction(() => {
+    event(store, 'extra', NOW);
+    assert.equal(read(NOW).models[0].requests, 2);
+    throw Error('abort');
+  }), /abort/);
+  assert.equal(read(NOW).models[0].requests, 1);
+  store.releaseDashboardCaches();
+  assert.equal(store.fableActivityCache, null);
+});
+
+test('capacity learning waits for a calibration interval before loading the ledger', t => {
+  const store = fixture(t);
+  reading(store, { sourceId: 'codex', bucketId: 'codex:weekly' });
+  const capacity = store.getDashboardSnapshot(7, NOW).quotas.codex.tokenCapacity;
+  assert.equal(capacity.status, 'learning');
+  assert.equal(store.tokenCapacityEvidenceCache.size, 0);
+});

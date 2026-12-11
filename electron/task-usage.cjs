@@ -194,6 +194,21 @@ class TaskUsage {
     this.rows.set(key, row);
   }
 
+  // Daily partials are immutable. Resolve ancestry only after all days are
+  // combined, including parents discovered after their children.
+  /** @param {TaskUsage} day */
+  merge(day) {
+    for (const [key, parent] of day.parents) this.parents.set(key, parent);
+    for (const [key, row] of day.rows) {
+      const previous = this.rows.get(key);
+      if (!previous) this.rows.set(key, { ...row });
+      else {
+        mergeUsage(previous, row);
+        if (!previous.project && row.project) previous.project = row.project;
+      }
+    }
+  }
+
   /**
    * @param {AgentUsage} row
    * @param {Map<string, string | null>} [roots] Roots already found, by source and session.

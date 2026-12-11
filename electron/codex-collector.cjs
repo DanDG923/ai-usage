@@ -643,19 +643,13 @@ const normalizedPath = (/** @type {string} */ filePath) => path.resolve(filePath
 // time and session id, so a cursor under the other folder for a file that is no
 // longer there is this log's. A copy whose original is still in place is not.
 /**
- * @param {Store} store
+ * @param {Map<string, string[]>} byName
  * @param {string} fullPath
- * @param {string[]} prefixes The folders rollouts live in, normalized, each ending in a slash.
  */
-function movedRolloutCursor(store, fullPath, prefixes) {
+function movedRolloutCursor(byName, fullPath) {
   const target = normalizedPath(fullPath);
-  const name = `/${path.basename(target)}`;
-  const rows = /** @type {{ file_path: string }[]} */ (store.prepare(`SELECT file_path FROM imported_files
-    WHERE substr(lower(replace(file_path, char(92), '/')), -?) = ?`).all(name.length, name));
-  for (const { file_path: candidate } of rows) {
-    const normalized = normalizedPath(candidate);
-    if (normalized === target || !prefixes.some((prefix) => normalized.startsWith(prefix))) continue;
-    if (!fs.existsSync(candidate)) return candidate;
+  for (const candidate of byName.get(path.basename(target)) || []) {
+    if (normalizedPath(candidate) !== target && !fs.existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -682,14 +676,27 @@ function importLocalSessions(store, days = 120) {
   // The live scan has a lookback, but a one-time accounting repair must also
   // reach older ledger records whose original, previously imported logs still
   // exist. Do not expand collection to brand-new ancient transcripts.
-  const legacyQuery = store.prepare(`SELECT file_path FROM imported_files
-    WHERE substr(lower(replace(file_path, char(92), '/')), 1, ?) = ?
-      AND CASE WHEN json_valid(state_json) THEN
-        COALESCE(json_extract(state_json, '$.accountingVersion'), 0) != 1
-        OR COALESCE(json_extract(state_json, '$.agentAttributionVersion'), 0) != 1
-        OR COALESCE(json_extract(state_json, '$.eventKeyVersion'), 0) != 1
-        ELSE 1 END`);
-  const legacyRows = prefixes.flatMap((prefix) => /** @type {{ file_path: string }[]} */ (legacyQuery.all(prefix.length, prefix)));
+  // Build one scan-local cursor index. Looking up a moved file by suffix
+  // in SQLite for every new rollout made initial imports quadratic.
+  const current = new Map();
+  /** @type {Map<string, string[]>} */
+  const byName = new Map();
+  const legacyRows = [];
+  const cursors = /** @type {Iterable<import('./types').ImportedFileRow>} */ (
+    store.prepare('SELECT file_path, modified_ms, size_bytes, state_json FROM imported_files').iterate());
+  for (const row of cursors) {
+    const file = normalizedPath(row.file_path);
+    if (!prefixes.some(prefix => file.startsWith(prefix))) continue;
+    const name = path.basename(file);
+    const candidates = byName.get(name) || [];
+    candidates.push(row.file_path);
+    byName.set(name, candidates);
+    let state;
+    try { state = JSON.parse(row.state_json || '{}'); } catch { /* repair a legacy cursor */ }
+    if (state?.accountingVersion === 1 && state.agentAttributionVersion === 1 && state.eventKeyVersion === 1) {
+      current.set(row.file_path, { modified_ms: row.modified_ms, size_bytes: row.size_bytes });
+    } else legacyRows.push(row);
+  }
   const legacyFiles = new Set(legacyRows.map((row) => path.resolve(row.file_path).toLowerCase()));
   // Archiving or unarchiving keeps a log's old modification time, so a legacy
   // log past the lookback must keep its exemption under its new folder, or its
@@ -716,8 +723,10 @@ function importLocalSessions(store, days = 120) {
   let lastReadError = null;
 
   for (const { fullPath, stat } of files) {
+    const cursor = current.get(fullPath);
+    if (cursor && !planIncrementalRead(cursor, stat)) continue;
     let previous = store.getImportedFile(fullPath);
-    const movedFrom = previous ? null : movedRolloutCursor(store, fullPath, prefixes);
+    const movedFrom = previous ? null : movedRolloutCursor(byName, fullPath);
     if (movedFrom) previous = store.getImportedFile(movedFrom);
     const currentCursor = previous?.state?.agentAttributionVersion === 1 && previous.state.accountingVersion === 1
       && previous.state.eventKeyVersion === 1;

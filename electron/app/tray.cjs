@@ -82,10 +82,10 @@ function createTrayModule(main) {
 
   function traySummary() {
     if (main.dashboard.isVisible()) return buildSummaryText(main.snapshots.snapshot());
-    // An explicit copy still includes its cost summary. Build it transiently so
-    // this tray action cannot pin a full dashboard in memory until the next open.
-    try { return buildSummaryText(main.store.getDashboardSnapshot(main.snapshots.periodDays)); }
-    finally { main.store.releaseDashboardCaches(); }
+    // The clipboard only needs the tray fields and a period total.
+    const now = Date.now();
+    const view = main.store.getTraySnapshot(now);
+    return buildSummaryText({ ...view, costs: main.store.summaryCosts(main.snapshots.periodDays, view.settings, now) }, now);
   }
 
   function buildTrayMenu() {

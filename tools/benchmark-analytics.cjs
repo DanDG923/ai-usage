@@ -61,7 +61,10 @@ try {
     };
   }
   // Report full aggregation separately: a cache hit is not a faster cold scan.
-  const uncached = measure(() => store.withPriceCache(() => store.buildCostAnalytics(30, settings, now)));
+  const uncached = measure(() => {
+    store.analyticsDayCache.clear();
+    return store.withPriceCache(() => store.buildCostAnalytics(30, settings, now));
+  });
   const cached = measure(() => store.getCostAnalytics(30, settings, now));
   if (cached.resultSha256 !== uncached.resultSha256) throw new Error('Cached analytics differ from a fresh aggregation.');
   // Hold the regular cost cache warm in both snapshot measurements to isolate
@@ -70,7 +73,10 @@ try {
   store.getCycleHistory = store.buildCycleHistory;
   let snapshotUncachedCycles;
   try {
-    snapshotUncachedCycles = measure(() => store.getDashboardSnapshot(30, now));
+    snapshotUncachedCycles = measure(() => {
+      store.cycleCostCache.clear();
+      return store.getDashboardSnapshot(30, now);
+    });
   } finally {
     store.getCycleHistory = cachedCycleReader;
   }
@@ -91,8 +97,39 @@ try {
     return readCycles();
   });
   if (cyclesAfterStatusWrite.resultSha256 !== cachedCycles.resultSha256) throw new Error('Status-only refresh changed cycle history.');
+  const coldDashboard = measure(() => {
+    store.releaseDashboardCaches();
+    return store.getDashboardSnapshot(30, now);
+  });
+  const { buildSummaryText } = require('../electron/notifications.cjs');
+  const trayCopy = measure(() => {
+    const tray = store.getTraySnapshot(now);
+    return buildSummaryText({ ...tray, costs: store.summaryCosts(30, tray.settings, now) }, now);
+  });
+  const fullText = buildSummaryText(store.getDashboardSnapshot(30, now), now);
+  if (trayCopy.resultSha256 !== createHash('sha256').update(JSON.stringify(fullText)).digest('hex')) {
+    throw new Error('Clipboard text differs from the full dashboard.');
+  }
+  let sequence = 0;
+  const singleEvent = measure(() => {
+    store.recordUsageEvent({ eventKey: 'append-' + sequence++, sourceId: 'codex', sessionId: 'appended',
+      occurredAt: new Date(now - 1).toISOString(), model: 'gpt-6.3-astra', inputTokens: 625 });
+    return store.getDashboardSnapshot(30, now);
+  });
+  const quotaOnly = measure(() => {
+    store.recordObservation({ sourceId: 'codex', bucketId: 'codex:weekly',
+      observedAt: new Date(now - 1000 + sequence++).toISOString(), resetsAt: new Date(now + 3 * 86400000).toISOString(),
+      usedPercent: 31, remainingPercent: 69, windowMinutes: 10080, provenance: 'official', metadata: { scope: 'overall' } });
+    return store.getDashboardSnapshot(30, now);
+  });
+  store.releaseDashboardCaches();
+  const rebuilt = store.getDashboardSnapshot(30, now);
+  if (quotaOnly.resultSha256 !== createHash('sha256').update(JSON.stringify(rebuilt)).digest('hex')) {
+    throw new Error('Incremental refresh differs from a cold dashboard.');
+  }
   console.log(JSON.stringify({
     records: count,
+    coldDashboard, singleEvent, quotaOnly, trayCopy,
     node: process.version,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     uncached,

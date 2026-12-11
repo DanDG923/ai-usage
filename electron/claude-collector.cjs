@@ -664,13 +664,18 @@ function importClaudeTranscripts(store, days = 120) {
   const home = providerHome('CLAUDE_CONFIG_DIR', '.claude');
   if (!home) return { importedFiles: 0, usageEvents: 0, fableEvents: 0, filesFound: 0, rejectedRows: 0, lastRejection: null, readErrors: 0, lastReadError: null };
   const root = path.join(home, 'projects');
-  const legacyFiles = new Set(/** @type {Pick<ImportedFileRow, 'file_path' | 'state_json'>[]} */ (
-    store.prepare("SELECT file_path, state_json FROM imported_files").all())
-    .filter((row) => {
-      const relative = path.relative(root, row.file_path);
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false;
-      try { return JSON.parse(row.state_json || '{}').accountingVersion !== 1; } catch { return true; }
-    }).map((row) => path.resolve(row.file_path).toLowerCase()));
+  const legacyFiles = new Set();
+  const current = new Map();
+  const cursors = /** @type {Iterable<ImportedFileRow>} */ (
+    store.prepare('SELECT file_path, modified_ms, size_bytes, state_json FROM imported_files').iterate());
+  for (const row of cursors) {
+    const relative = path.relative(root, row.file_path);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    let state;
+    try { state = JSON.parse(row.state_json || '{}'); } catch { /* repair a legacy cursor */ }
+    if (state?.accountingVersion !== 1) legacyFiles.add(path.resolve(row.file_path).toLowerCase());
+    else if (state.agentAttributionVersion === 1) current.set(row.file_path, row);
+  }
   const files = listTranscriptFiles(root, Date.now() - days * 24 * 60 * 60 * 1000, legacyFiles);
   let importedFiles = 0;
   let usageEvents = 0;
@@ -686,8 +691,7 @@ function importClaudeTranscripts(store, days = 120) {
   let lastReadError = null;
 
   for (const { fullPath, stat } of files) {
-    const previous = store.getImportedFile(fullPath);
-    const plan = planIncrementalRead(previous?.state?.agentAttributionVersion === 1 && previous.state.accountingVersion === 1 ? previous : null, stat);
+    const plan = planIncrementalRead(current.get(fullPath), stat);
     if (!plan) continue;
     // Every transcript row is self-describing (session, working directory,
     // usage), so an appended chunk needs no context from earlier lines. A
