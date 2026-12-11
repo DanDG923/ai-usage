@@ -429,7 +429,8 @@ function tokenCapacityEvidence(store, sourceId, nowMs) {
  */
 function getTokenCapacity(store, sourceId, bucketId, observations, settings, nowMs, capturedQuotaRevision = /** @type {number | null} */ (null)) {
   const ledgerSource = ledgerSourceOf(sourceId);
-  const evidence = store.tokenCapacityEvidence(ledgerSource, nowMs);
+  const usageRevision = /** @type {{ value: number }} */ (store.prepare(`SELECT COALESCE(SUM(revision), 0) AS value
+      FROM analytics_revisions WHERE domain = 'usage' AND source_id = ?`).get(ledgerSource)).value;
   const quotaRevision = capturedQuotaRevision ?? /** @type {{ value: number }} */ (store.prepare(`SELECT COALESCE(SUM(revision), 0) AS value
       FROM analytics_revisions WHERE domain = 'quota' AND source_id = ?`).get(sourceId)).value;
   const excludedDates = settings.forecastExcludedDates || [];
@@ -440,11 +441,16 @@ function getTokenCapacity(store, sourceId, bucketId, observations, settings, now
   // once the provider has been silent past the grace, with nothing written.
   const exclusions = JSON.stringify([excludedDates, allowanceChanges, observations.map((row) => row.id ?? row.observed_at)]);
   const cached = !store.db.isTransaction ? store.tokenCapacityCache.get(key) : null;
-  if (cached && cached.usageRevision === evidence.revision && cached.quotaRevision === quotaRevision
+  if (cached && cached.usageRevision === usageRevision && cached.quotaRevision === quotaRevision
     && cached.exclusions === exclusions && nowMs >= cached.evaluatedAt && nowMs < cached.expiresAt) return cached.value;
 
-  const value = estimateTokenCapacity({ sourceId, bucketId, observations, events: evidence.rows, nowMs, excludedDates, allowanceChanges });
-  let expiresAt = evidence.expiresAt;
+  let expiresAt = Infinity;
+  const events = () => {
+    const evidence = store.tokenCapacityEvidence(ledgerSource, nowMs);
+    expiresAt = evidence.expiresAt;
+    return evidence.rows;
+  };
+  const value = estimateTokenCapacity({ sourceId, bucketId, observations, events, nowMs, excludedDates, allowanceChanges });
   // Clock skew permits a change a few minutes ahead. It starts applying at
   // that instant even when neither observations nor settings are rewritten.
   for (const change of allowanceChanges) {
@@ -466,7 +472,7 @@ function getTokenCapacity(store, sourceId, bucketId, observations, settings, now
     // Bucket names are provider-controlled; stale buckets need not retain
     // unbounded cached results for the lifetime of the application.
     if (store.tokenCapacityCache.size >= 64 && !store.tokenCapacityCache.has(key)) store.tokenCapacityCache.delete(store.tokenCapacityCache.keys().next().value);
-    store.tokenCapacityCache.set(key, { value, usageRevision: evidence.revision, quotaRevision,
+    store.tokenCapacityCache.set(key, { value, usageRevision, quotaRevision,
       exclusions, evaluatedAt: nowMs, expiresAt });
   }
   return value;

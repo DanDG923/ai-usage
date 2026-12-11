@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.71
+
+- Speed up dashboard refreshes by reusing daily usage summaries and completed allowance cycle costs. Load token history only when there are suitable readings for an estimate.
+- Fix a one-cent difference in API-equivalent totals when the same usage was split across sessions. Copy usage summary from the tray now reads just the data it needs.
+- Refresh stale dashboard data after a clock correction and pause the header timer while the window is hidden.
+- Reduce repeated work when importing transcripts and calculating desktop estimates.
+- Update the renderer and build tools, including Vite 8.4.2, Lucide 1.88.0 and compatible patches for tar, glob and minimatch.
+
 ## 1.0.70 — 11 December 2026
 
 - Add GPT-6.3 Astra to Settings → API pricing. AI Usage now estimates costs for new and previously imported sessions, including cache writes, cached input and long-context requests. Any custom prices you saved for this model stay in place.

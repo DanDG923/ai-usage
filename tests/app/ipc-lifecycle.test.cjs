@@ -143,13 +143,12 @@ test('in-flight dashboard IPC keeps the hidden window alive until success or fai
 
 test('tray copy retains the full cost summary without caching a dashboard', () => {
   const { main } = mainHarness();
-  let released = 0;
-  main.store = { getDashboardSnapshot: () => ({ quotas: {}, costs: { actual: 12.34, currency: 'GBP', periodDays: 90 } }), releaseDashboardCaches: () => released++ };
+  main.store = { getTraySnapshot: () => ({ quotas: {}, settings: {} }),
+    summaryCosts: periodDays => ({ actual: 12.34, currency: 'GBP', periodDays }) };
   main.dashboard.window = null;
   main.snapshots.periodDays = 90;
   assert.match(main.tray.traySummary(), /12.34/);
   assert.match(main.tray.traySummary(), /90/);
-  assert.equal(released, 2);
   assert.equal(main.snapshots.cachedSnapshot, null);
   assert.equal(main.snapshots.lastFullSnapshot, null);
 });
@@ -326,4 +325,18 @@ test('collectorOutcome narrows fulfilled collector payloads to error and warning
     status: 'fulfilled',
     value: { error: 'Failed', warning: 'Fallback', extra: 123 },
   }), { error: 'Failed', warning: 'Fallback' });
+});
+
+test('dashboard reads and settings patches reject a snapshot from before a clock rollback', t => {
+  const { main } = mainHarness();
+  let now = Date.parse('2026-12-11T12:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  main.store = { getDashboardSnapshot: (_, at) => ({ at }), getSettings: () => ({}) };
+  const original = main.snapshots.snapshot();
+  now += 100;
+  assert.equal(main.snapshots.snapshot(), original);
+  now -= 3600000;
+  assert.equal(main.snapshots.snapshot().at, now);
+  now -= 3600000;
+  assert.equal(main.snapshots.patchSnapshotSettings().at, now);
 });

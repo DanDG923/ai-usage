@@ -40,8 +40,8 @@ function planIncrementalRead(previous, stat) {
 function readCompleteLines(filePath, startOffset, size, { chunkBytes = 1024 * 1024, streaming = false } = {}) {
   const length = Math.max(0, size - startOffset);
   if (length === 0) return { lines: [], consumedBytes: 0 };
-  // Open eagerly so access failures retain the caller's per-file diagnostics.
-  fs.closeSync(fs.openSync(filePath, 'r'));
+  // Open only inside scan(). Streaming callers already handle IncrementalReadError
+  // and roll back a partial import. A preview open doubles file work and races rotation.
   let consumedBytes = 0;
   function* scan() {
     try {

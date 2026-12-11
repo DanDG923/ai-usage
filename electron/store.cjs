@@ -50,6 +50,9 @@ class UsageStore {
     this.statements = new Map();
     this.costAnalyticsCache = new Map();
     this.cycleHistoryCache = new Map();
+    this.cycleCostCache = new Map();
+    /** @type {{ key: string, at: number, until: number, value: import('../src/types').FableActivity } | null} */
+    this.fableActivityCache = null;
     this.tokenCapacityCache = new Map();
     /** @type {{ value: any, revision: number, key: string, evaluatedAt: number, expiresAt: number } | null} */
     this.fableProjectionCache = null;
@@ -114,6 +117,8 @@ class UsageStore {
   releaseDashboardCaches() {
     this.costAnalyticsCache.clear();
     this.cycleHistoryCache.clear();
+    this.cycleCostCache.clear();
+    this.fableActivityCache = null;
     this.analyticsDayCache.clear();
     this.tokenCapacityEvidenceCache.clear();
     this.tokenCapacityCache.clear();
@@ -214,8 +219,8 @@ class UsageStore {
   getSessionPage(options, nowMs) { return impl.analytics.getSessionPage(this, options, nowMs); }
   /** @type {Method<typeof impl.analytics.getTaskPage>} */
   getTaskPage(options, nowMs) { return impl.analytics.getTaskPage(this, options, nowMs); }
-  /** @type {Method<typeof impl.analytics.analyticsEvents>} */
-  analyticsEvents(since, until) { return impl.analytics.analyticsEvents(this, since, until); }
+  /** @type {Method<typeof impl.analytics.summaryCosts>} */
+  summaryCosts(days, settings, nowMs) { return impl.analytics.summaryCosts(this, days, settings, nowMs); }
   /** @type {Method<typeof impl.analytics.buildAnalytics>} */
   buildAnalytics(days, settings, nowMs) { return impl.analytics.buildAnalytics(this, days, settings, nowMs); }
   /** @type {Method<typeof impl.analytics.exportLedgerCsv>} */

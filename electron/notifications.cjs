@@ -19,7 +19,7 @@ const { localDayKey } = require('./time.cjs');
  * missing, since each is read defensively; only the dashboard's has costs.
  * @typedef {Omit<Partial<import('./types').TraySnapshot>, 'sources'>
  *   & { sources?: SnapshotSource[] }
- *   & Partial<Pick<import('./types').Snapshot, 'costs'>>} SnapshotLike
+ *   & { costs?: Pick<import('./types').Snapshot['costs'], 'isLowerBound' | 'currency' | 'actual' | 'periodDays'> }} SnapshotLike
  */
 
 /**

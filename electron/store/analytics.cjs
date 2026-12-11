@@ -50,6 +50,7 @@
  * @property {number} cacheWrite1hInputTokens
  * @property {number} outputTokens
  * @property {number} reasoningOutputTokens
+ * @property {number} [correction]
  * @property {number} costUsd
  * @property {{ input: number, cacheRead: number, cacheWrite5m: number, cacheWrite1h: number, output: number }} breakdownUsd
  * @property {number} coveredTokens
@@ -67,13 +68,13 @@
  * @typedef {{ project: string | null, costUsd: number, totalTokens: number, coveredTokens: number, sessions: Set<string>, sources: Set<string>, lastActivity: IsoTime }} ProjectTotals
  */
 /**
- * @typedef {{ sourceId: string, sessionId: string, model: string, project: string | null, occurredAt: IsoTime, totalTokens: number, costUsd: number, coveredTokens: number }} SessionTotals
+ * @typedef {{ sourceId: string, sessionId: string, model: string, project: string | null, occurredAt: IsoTime, totalTokens: number, costUsd: number, correction?: number, coveredTokens: number }} SessionTotals
  */
 
 const { periodStart } = require('../time.cjs');
 const { TaskUsage } = require('../task-usage.cjs');
 const { CLAUDE, CODEX, cachedInputInsideInput, providerById } = require('../providers.mjs');
-const { DAY_MS, iso, round, dateKey, createLocalPartsLookup, WEEKDAY_INDEX } = require('./shared.cjs');
+const { DAY_MS, iso, round, money, addUsd, dateKey, createLocalPartsLookup, WEEKDAY_INDEX } = require('./shared.cjs');
 const { CONTEXT_TIER_SQL } = require('./pricing.cjs');
 
 // About a megabyte of ledger CSV is written at a time.
@@ -153,6 +154,25 @@ function buildCostAnalytics(store, days, settings, nowMs) {
   return store.buildAnalytics(days, settings, nowMs).costs;
 }
 
+/**
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {number} min
+ * @param {number} max
+ */
+const boundedInteger = (value, fallback, min, max) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
+};
+
+/** @param {number} days @param {number} pageSize @param {string} query */
+function pageOptions(days, pageSize, query) {
+  const period = boundedInteger(days, 30, 1, 365);
+  const size = boundedInteger(pageSize, 20, 1, 100);
+  const needle = typeof query === 'string' ? query.trim().slice(0, 500).toLowerCase() : '';
+  return { period, size, needle };
+}
+
 // All session aggregates stay in the same bounded, privately held cache as
 // their period's costs. Snapshots expose only eight highlights; paginated
 // requests search the complete ledger without re-costing it for each page.
@@ -163,19 +183,7 @@ function buildCostAnalytics(store, days, settings, nowMs) {
  * @returns {SessionPage}
  */
 function getSessionPage(store, { days = 30, query = '', page = 1, pageSize = 20 } = {}, nowMs = Date.now()) {
-  /**
-   * @param {unknown} value
-   * @param {number} fallback
-   * @param {number} min
-   * @param {number} max
-   */
-  const boundedInteger = (value, fallback, min, max) => {
-    const number = Number(value);
-    return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
-  };
-  const period = boundedInteger(days, 30, 1, 365);
-  const size = boundedInteger(pageSize, 20, 1, 100);
-  const needle = typeof query === 'string' ? query.trim().slice(0, 500).toLowerCase() : '';
+  const { period, size, needle } = pageOptions(days, pageSize, query);
   const sessions = store.getAnalytics(period, store.getSettings(), nowMs).sessions;
   const matches = needle ? sessions.filter((row) => [row.sourceId,
     providerById(row.sourceId)?.label, row.project, row.sessionId, row.model]
@@ -194,19 +202,7 @@ function getSessionPage(store, { days = 30, query = '', page = 1, pageSize = 20 
  * @returns {TaskPage}
  */
 function getTaskPage(store, { days = 30, query = '', page = 1, pageSize = 20 } = {}, nowMs = Date.now()) {
-  /**
-   * @param {unknown} value
-   * @param {number} fallback
-   * @param {number} min
-   * @param {number} max
-   */
-  const boundedInteger = (value, fallback, min, max) => {
-    const number = Number(value);
-    return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
-  };
-  const period = boundedInteger(days, 30, 1, 365);
-  const size = boundedInteger(pageSize, 20, 1, 100);
-  const needle = typeof query === 'string' ? query.trim().slice(0, 500).toLowerCase() : '';
+  const { period, size, needle } = pageOptions(days, pageSize, query);
   const sessions = store.getAnalytics(period, store.getSettings(), nowMs).tasks;
   const matches = needle ? sessions.filter((row) => [row.sourceId,
     providerById(row.sourceId)?.label, row.project, row.sessionId, row.taskId,
@@ -219,54 +215,185 @@ function getTaskPage(store, { days = 30, query = '', page = 1, pageSize = 20 } =
     page: selectedPage, pageSize: size, totalPages };
 }
 
-/**
- * @param {import('../store.cjs').Store} store
- * @param {IsoTime} since
- * @param {IsoTime} until
- * @returns {UsageGroup[]}
- */
-function analyticsEvents(store, since, until) {
-  const revisions = new Map(/** @type {{ day: string, revision: number }[]} */ (
-    store.prepare('SELECT day, revision FROM analytics_day_revisions WHERE day >= ? AND day <= ?')
-    .all(since.slice(0, 10), until.slice(0, 10))).map((row) => [row.day, row.revision]));
-  /** @type {UsageGroup[]} */
-  const result = [];
-  const start = Date.parse(`${since.slice(0, 10)}T00:00:00.000Z`);
-  for (let cursor = start; cursor <= Date.parse(until); cursor += DAY_MS) {
-    const day = iso(cursor).slice(0, 10);
-    const lower = cursor === start ? since : iso(cursor);
-    const upper = iso(Math.min(cursor + DAY_MS - 1, Date.parse(until)));
-    const revision = revisions.get(day) ?? 0;
-    const cached = !store.db.isTransaction ? store.analyticsDayCache.get(day) : null;
-    /** @type {UsageGroup[] | null} */
-    let rows = cached?.revision === revision && cached.lower === lower && cached.upper === upper ? cached.rows : null;
-    if (!rows) {
-      // Preserve per-request context tiers and legacy cache durations before
-      // aggregation. Task metadata stays distinct so parent/agent attribution
-      // cannot merge. Counts remain request counts, not aggregate row counts.
-      rows = /** @type {UsageGroup[]} */ (store.prepare(`SELECT MIN(event_key) AS event_key, source_id, session_id, model, project,
-          ${ATTRIBUTION_METADATA} AS metadata_json,
-          MIN(occurred_at) AS first_occurred_at, MAX(occurred_at) AS occurred_at, COUNT(*) AS event_count,
-          ${CONTEXT_TIER_SQL} AS contextTier,
-          SUM(input_tokens) AS input_tokens, SUM(cached_input_tokens) AS cached_input_tokens,
+/** @typedef {Pick<UsageGroup, 'source_id' | 'model' | 'contextTier' | 'input_tokens' | 'cached_input_tokens' | 'cache_write_input_tokens' | 'cache_write_5m_input_tokens' | 'cache_write_1h_input_tokens' | 'output_tokens' | 'reasoning_output_tokens'>} Tier */
+
+const TOKEN_SUMS = `SUM(input_tokens) AS input_tokens, SUM(cached_input_tokens) AS cached_input_tokens,
           SUM(cache_write_input_tokens) AS cache_write_input_tokens,
           SUM(CASE WHEN cache_write_5m_input_tokens + cache_write_1h_input_tokens = 0 THEN cache_write_input_tokens ELSE cache_write_5m_input_tokens END) AS cache_write_5m_input_tokens,
           SUM(cache_write_1h_input_tokens) AS cache_write_1h_input_tokens,
-          SUM(output_tokens) AS output_tokens, SUM(reasoning_output_tokens) AS reasoning_output_tokens
-          FROM usage_events WHERE occurred_at >= ? AND occurred_at <= ?
-          GROUP BY source_id, session_id, CASE WHEN session_id IS NULL OR session_id = '' THEN event_key END,
-            model, project, ${ATTRIBUTION_METADATA}, substr(occurred_at, 1, 13), CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15, contextTier
-          ORDER BY first_occurred_at, occurred_at`).all(lower, upper));
-      if (!store.db.isTransaction) {
-        store.analyticsDayCache.set(day, { revision, lower, upper, rows });
-        if (store.analyticsDayCache.size > 367) store.analyticsDayCache.delete(store.analyticsDayCache.keys().next().value);
-      }
-    }
-    // A spread passes every row as an argument, which overflows the call
-    // stack once one day holds about 125,000 groups.
-    for (const row of rows) result.push(row);
+          SUM(output_tokens) AS output_tokens, SUM(reasoning_output_tokens) AS reasoning_output_tokens`;
+
+/** @param {Tier} event */
+function tokensOf(event) {
+  return event.input_tokens + event.cache_write_input_tokens + event.output_tokens
+    + (cachedInputInsideInput(event.source_id) ? 0 : event.cached_input_tokens);
+}
+
+// Keep integer token counts until the final pricing step. Neither session
+// boundaries nor the number of days should change rounding at half a cent.
+/** @param {Map<string, Tier>} tiers @param {Tier} row */
+function addTier(tiers, row) {
+  const key = row.source_id + '|' + row.contextTier + '|' + (row.model == null ? '-' : '+' + row.model);
+  const prev = tiers.get(key);
+  if (!prev) {
+    tiers.set(key, {
+      source_id: row.source_id, model: row.model, contextTier: row.contextTier,
+      input_tokens: row.input_tokens, cached_input_tokens: row.cached_input_tokens,
+      cache_write_input_tokens: row.cache_write_input_tokens,
+      cache_write_5m_input_tokens: row.cache_write_5m_input_tokens,
+      cache_write_1h_input_tokens: row.cache_write_1h_input_tokens,
+      output_tokens: row.output_tokens, reasoning_output_tokens: row.reasoning_output_tokens,
+    });
+    return;
   }
-  return result;
+  prev.input_tokens += row.input_tokens;
+  prev.cached_input_tokens += row.cached_input_tokens;
+  prev.cache_write_input_tokens += row.cache_write_input_tokens;
+  prev.cache_write_5m_input_tokens += row.cache_write_5m_input_tokens;
+  prev.cache_write_1h_input_tokens += row.cache_write_1h_input_tokens;
+  prev.output_tokens += row.output_tokens;
+  prev.reasoning_output_tokens += row.reasoning_output_tokens;
+}
+
+/** @param {import('../store.cjs').Store} store @param {Map<string, Tier>} tiers */
+function priceTiers(store, tiers) {
+  // Fixed order for the dashboard and the smaller clipboard query.
+  return [...tiers.keys()].sort().map((key) => {
+    const event = /** @type {Tier} */ (tiers.get(key));
+    return { event, cost: store.calculateCost(event), eventTokens: tokensOf(event) };
+  });
+}
+
+/** @param {import('../store.cjs').Store} store @param {number} days @param {Settings} settings @param {Ms} nowMs */
+function summaryCosts(store, days, settings, nowMs) {
+  const tiers = new Map();
+  for (const event of /** @type {Iterable<Tier>} */ (store.prepare(`SELECT source_id, model,
+      ${CONTEXT_TIER_SQL} AS contextTier, ${TOKEN_SUMS}
+      FROM usage_events WHERE occurred_at >= ? AND occurred_at <= ?
+      GROUP BY source_id, model, contextTier`).iterate(iso(periodStart(days, nowMs)), iso(nowMs)))) {
+    addTier(tiers, event);
+  }
+  const total = { costUsd: 0 };
+  let isLowerBound = false;
+  store.withPriceCache(() => {
+    for (const { cost, eventTokens } of priceTiers(store, tiers)) {
+      addUsd(total, cost.actualUsd);
+      if (!cost.covered && eventTokens > 0) isLowerBound = true;
+    }
+  });
+  return { periodDays: days, currency: settings.currency, actual: money(total.costUsd, settings.usdToCurrency || 1), isLowerBound };
+}
+
+/** @param {import('../store.cjs').Store} store @param {IsoTime} since @param {IsoTime} until @param {string} timeZone
+ * @returns {Generator<ReturnType<typeof aggregateDay>>} */
+function* analyticsDays(store, since, until, timeZone) {
+  const revisions = new Map(/** @type {{ day: string, revision: number }[]} */ (
+    store.prepare('SELECT day, revision FROM analytics_day_revisions WHERE day >= ? AND day <= ?')
+    .all(since.slice(0, 10), until.slice(0, 10))).map((row) => [row.day, row.revision]));
+  const price = /** @type {{ revision: number } | undefined} */ (
+    store.prepare("SELECT revision FROM analytics_revisions WHERE domain = 'price'").get())?.revision;
+  const end = Date.parse(until);
+  const start = Date.parse(`${since.slice(0, 10)}T00:00:00.000Z`);
+  for (let cursor = start; cursor <= end; cursor += DAY_MS) {
+    const day = iso(cursor).slice(0, 10);
+    const lower = cursor === start ? since : iso(cursor);
+    const upper = iso(Math.min(cursor + DAY_MS - 1, end));
+    const revision = revisions.get(day) ?? 0;
+    const cached = !store.db.isTransaction ? store.analyticsDayCache.get(day) : null;
+    if (cached?.revision === revision && cached.lower === lower && cached.upper === upper
+      && cached.price === price && cached.timeZone === timeZone) {
+      yield cached.summary;
+      continue;
+    }
+    // Preserve per-request context tiers and legacy cache durations before
+    // aggregation. Task metadata stays distinct so parent/agent attribution
+    // cannot merge. Counts remain request counts, not aggregate row counts.
+    const rows = /** @type {Iterable<UsageGroup>} */ (store.prepare(`SELECT MIN(event_key) AS event_key, source_id, session_id, model, project,
+        ${ATTRIBUTION_METADATA} AS metadata_json,
+        MIN(occurred_at) AS first_occurred_at, MAX(occurred_at) AS occurred_at, COUNT(*) AS event_count,
+        ${CONTEXT_TIER_SQL} AS contextTier,
+        ${TOKEN_SUMS}
+        FROM usage_events WHERE occurred_at >= ? AND occurred_at <= ?
+        GROUP BY source_id, session_id, CASE WHEN session_id IS NULL OR session_id = '' THEN event_key END,
+          model, project, ${ATTRIBUTION_METADATA}, substr(occurred_at, 1, 13), CAST(substr(occurred_at, 15, 2) AS INTEGER) / 15, contextTier
+        ORDER BY first_occurred_at, occurred_at`).iterate(lower, upper));
+    const summary = aggregateDay(store, rows, timeZone);
+    if (!store.db.isTransaction) {
+      store.analyticsDayCache.set(day, { revision, lower, upper, price, timeZone, summary });
+      if (store.analyticsDayCache.size > 367) store.analyticsDayCache.delete(store.analyticsDayCache.keys().next().value);
+    }
+    yield summary;
+  }
+}
+
+/** @param {import('../store.cjs').Store} store @param {Iterable<UsageGroup>} events @param {string} timeZone */
+function aggregateDay(store, events, timeZone) {
+  /** @type {Map<string, Tier>} */
+  const tiers = new Map();
+  /** @type {Map<string, { date: string, codexUsd: { costUsd: number }, claudeUsd: { costUsd: number } }>} */
+  const byDayMap = new Map();
+  /** @type {Map<string, ProjectTotals>} */
+  const byProjectMap = new Map();
+  /** @type {Map<string, SessionTotals>} */
+  const sessionMap = new Map();
+  const taskUsage = new TaskUsage();
+  const activityUsd = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ costUsd: 0 })));
+  const localPartsOf = createLocalPartsLookup(timeZone);
+  let requestCount = 0;
+
+  for (const event of events) {
+    requestCount += event.event_count;
+    const cost = store.calculateCost(event);
+    addTier(tiers, event);
+    const eventTokens = tokensOf(event);
+    taskUsage.add(event, cost, eventTokens);
+
+    // The chart and activity grid share one local-time conversion per row.
+    const parts = localPartsOf(event.occurred_at);
+    const day = `${parts.year}-${parts.month}-${parts.day}`;
+    const dayRow = byDayMap.get(day) || { date: day, codexUsd: { costUsd: 0 }, claudeUsd: { costUsd: 0 } };
+    addUsd(event.source_id === CODEX.ledgerSource ? dayRow.codexUsd : dayRow.claudeUsd, cost.actualUsd);
+    byDayMap.set(day, dayRow);
+    addUsd(activityUsd[WEEKDAY_INDEX[parts.weekday] ?? 0][Number(parts.hour) % 24], cost.actualUsd);
+
+    const projectKey = event.project || '';
+    const projectRow = byProjectMap.get(projectKey) || {
+      project: event.project || null,
+      costUsd: 0,
+      totalTokens: 0,
+      coveredTokens: 0,
+      sessions: new Set(),
+      sources: new Set(),
+      lastActivity: event.occurred_at,
+    };
+    addUsd(projectRow, cost.actualUsd);
+    projectRow.totalTokens += eventTokens;
+    if (cost.covered) projectRow.coveredTokens += eventTokens;
+    projectRow.sessions.add(`${event.source_id}|${event.session_id || event.event_key}`);
+    projectRow.sources.add(event.source_id);
+    if (event.occurred_at > projectRow.lastActivity) projectRow.lastActivity = event.occurred_at;
+    byProjectMap.set(projectKey, projectRow);
+
+    const sessionKey = `${event.source_id}|${event.session_id || event.event_key}|${event.model || 'Unknown'}`;
+    const session = sessionMap.get(sessionKey) || {
+      sourceId: event.source_id,
+      sessionId: event.session_id || event.event_key,
+      model: event.model || 'Unknown',
+      project: event.project || null,
+      occurredAt: event.occurred_at,
+      totalTokens: 0,
+      costUsd: 0,
+      coveredTokens: 0,
+    };
+    session.totalTokens += eventTokens;
+    addUsd(session, cost.actualUsd);
+    if (cost.covered) session.coveredTokens += eventTokens;
+    if (event.occurred_at > session.occurredAt) session.occurredAt = event.occurred_at;
+    if (!session.project && event.project) session.project = event.project;
+    sessionMap.set(sessionKey, session);
+  }
+
+  return { tiers, byDayMap, byProjectMap, sessionMap, taskUsage, activityUsd, requestCount };
 }
 
 /**
@@ -279,36 +406,57 @@ function analyticsEvents(store, since, until) {
 function buildAnalytics(store, days, settings, nowMs) {
   const since = iso(periodStart(days, nowMs));
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  // Aggregate one row at a time instead of retaining the entire raw ledger
-  // alongside the model, project, and session summaries.
-  const events = store.analyticsEvents(since, iso(nowMs));
+  const { tiers, byDayMap, byProjectMap, sessionMap, taskUsage, activityUsd } = aggregateDay(store, [], timeZone);
+  let requestCount = 0;
+  for (const day of analyticsDays(store, since, iso(nowMs), timeZone)) {
+    requestCount += day.requestCount;
+    taskUsage.merge(day.taskUsage);
+    for (const row of day.tiers.values()) addTier(tiers, row);
+    // A UTC day can overlap two local dates. Merge by the rendered date.
+    for (const [date, row] of day.byDayMap) {
+      const prev = byDayMap.get(date);
+      if (!prev) byDayMap.set(date, { date, codexUsd: { ...row.codexUsd }, claudeUsd: { ...row.claudeUsd } });
+      else {
+        addUsd(prev.codexUsd, row.codexUsd.costUsd);
+        addUsd(prev.claudeUsd, row.claudeUsd.costUsd);
+      }
+    }
+    for (let d = 0; d < 7; d += 1) {
+      for (let h = 0; h < 24; h += 1) addUsd(activityUsd[d][h], day.activityUsd[d][h].costUsd);
+    }
+    for (const [key, row] of day.sessionMap) {
+      const prev = sessionMap.get(key);
+      if (!prev) sessionMap.set(key, { ...row });
+      else {
+        addUsd(prev, row.costUsd);
+        prev.totalTokens += row.totalTokens;
+        prev.coveredTokens += row.coveredTokens;
+        prev.occurredAt = row.occurredAt;
+        if (!prev.project && row.project) prev.project = row.project;
+      }
+    }
+    for (const [key, row] of day.byProjectMap) {
+      const prev = byProjectMap.get(key);
+      if (!prev) byProjectMap.set(key, { ...row, sessions: new Set(row.sessions), sources: new Set(row.sources) });
+      else {
+        addUsd(prev, row.costUsd);
+        prev.totalTokens += row.totalTokens;
+        prev.coveredTokens += row.coveredTokens;
+        prev.lastActivity = row.lastActivity;
+        for (const session of row.sessions) prev.sessions.add(session);
+        for (const source of row.sources) prev.sources.add(source);
+      }
+    }
+  }
   /** @type {Map<string, ModelTotals>} */
   const byModelMap = new Map();
   /** @type {Map<string, CostAnalytics['unpricedModels'][number]>} */
   const unpricedModelsMap = new Map();
-  /** @type {Map<string, { date: string, codexUsd: number, claudeUsd: number }>} */
-  const byDayMap = new Map();
-  /** @type {Map<string, ProjectTotals>} */
-  const byProjectMap = new Map();
-  /** @type {Map<string, SessionTotals>} */
-  const sessionMap = new Map();
-  const taskUsage = new TaskUsage();
-  const activityUsd = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0));
-  const localPartsOf = createLocalPartsLookup(timeZone);
-  let actualUsd = 0;
-  let withoutCacheUsd = 0;
+  const actual = { costUsd: 0 };
+  const withoutCache = { costUsd: 0 };
   let coveredTokens = 0;
   let totalTokens = 0;
-  let requestCount = 0;
-
-  for (const event of events) {
-    requestCount += event.event_count;
-    const cost = store.calculateCost(event);
-    const eventTokens = cachedInputInsideInput(event.source_id)
-      ? Number(event.input_tokens) + Number(event.cache_write_input_tokens) + Number(event.output_tokens)
-      : Number(event.input_tokens) + Number(event.cached_input_tokens)
-        + Number(event.cache_write_input_tokens) + Number(event.output_tokens);
-    taskUsage.add(event, cost, eventTokens);
+  for (const { event, cost, eventTokens } of priceTiers(store, tiers)) {
     totalTokens += eventTokens;
     if (cost.covered) coveredTokens += eventTokens;
     else if (eventTokens > 0) {
@@ -324,8 +472,8 @@ function buildAnalytics(store, days, settings, nowMs) {
       unpriced.tokens += eventTokens;
       unpricedModelsMap.set(unpricedKey, unpriced);
     }
-    actualUsd += cost.actualUsd;
-    withoutCacheUsd += cost.withoutCacheUsd;
+    addUsd(actual, cost.actualUsd);
+    addUsd(withoutCache, cost.withoutCacheUsd);
     const key = `${event.source_id}|${event.model || 'Unknown'}`;
     const model = byModelMap.get(key) || {
       sourceId: event.source_id,
@@ -352,7 +500,7 @@ function buildAnalytics(store, days, settings, nowMs) {
     model.cacheWrite1hInputTokens += Number(event.cache_write_1h_input_tokens);
     model.outputTokens += Number(event.output_tokens);
     model.reasoningOutputTokens += Number(event.reasoning_output_tokens);
-    model.costUsd += cost.actualUsd;
+    addUsd(model, cost.actualUsd);
     if (cost.breakdownUsd) {
       model.breakdownUsd.input += cost.breakdownUsd.input;
       model.breakdownUsd.cacheRead += cost.breakdownUsd.cacheRead;
@@ -363,57 +511,14 @@ function buildAnalytics(store, days, settings, nowMs) {
     model.totalTokens += eventTokens;
     if (cost.covered) model.coveredTokens += eventTokens;
     byModelMap.set(key, model);
-
-    // The chart and activity grid share one local-time conversion per row.
-    const parts = localPartsOf(event.occurred_at);
-    const day = `${parts.year}-${parts.month}-${parts.day}`;
-    const dayRow = byDayMap.get(day) || { date: day, codexUsd: 0, claudeUsd: 0 };
-    if (event.source_id === CODEX.ledgerSource) dayRow.codexUsd += cost.actualUsd;
-    else dayRow.claudeUsd += cost.actualUsd;
-    byDayMap.set(day, dayRow);
-    activityUsd[WEEKDAY_INDEX[parts.weekday] ?? 0][Number(parts.hour) % 24] += cost.actualUsd;
-
-    const projectKey = event.project || '';
-    const projectRow = byProjectMap.get(projectKey) || {
-      project: event.project || null,
-      costUsd: 0,
-      totalTokens: 0,
-      coveredTokens: 0,
-      sessions: new Set(),
-      sources: new Set(),
-      lastActivity: event.occurred_at,
-    };
-    projectRow.costUsd += cost.actualUsd;
-    projectRow.totalTokens += eventTokens;
-    if (cost.covered) projectRow.coveredTokens += eventTokens;
-    projectRow.sessions.add(`${event.source_id}|${event.session_id || event.event_key}`);
-    projectRow.sources.add(event.source_id);
-    if (event.occurred_at > projectRow.lastActivity) projectRow.lastActivity = event.occurred_at;
-    byProjectMap.set(projectKey, projectRow);
-
-    const sessionKey = `${event.source_id}|${event.session_id || event.event_key}|${event.model || 'Unknown'}`;
-    const session = sessionMap.get(sessionKey) || {
-      sourceId: event.source_id,
-      sessionId: event.session_id || event.event_key,
-      model: event.model || 'Unknown',
-      project: event.project || null,
-      occurredAt: event.occurred_at,
-      totalTokens: 0,
-      costUsd: 0,
-      coveredTokens: 0,
-    };
-    session.totalTokens += eventTokens;
-    session.costUsd += cost.actualUsd;
-    if (cost.covered) session.coveredTokens += eventTokens;
-    if (event.occurred_at > session.occurredAt) session.occurredAt = event.occurred_at;
-    if (!session.project && event.project) session.project = event.project;
-    sessionMap.set(sessionKey, session);
   }
 
+  const actualUsd = actual.costUsd;
+  const withoutCacheUsd = withoutCache.costUsd;
   const rate = Number(settings.usdToCurrency || 1);
   /** @param {number} value */
-  const toCurrency = (value) => round(value * rate, 2);
-  const byModel = [...byModelMap.values()].map((row) => ({
+  const toCurrency = (value) => money(value, rate);
+  const byModel = [...byModelMap.values()].map(({ correction: _correction, ...row }) => ({
     ...row,
     totalTokens: row.totalTokens,
     cost: toCurrency(row.costUsd),
@@ -427,13 +532,13 @@ function buildAnalytics(store, days, settings, nowMs) {
   })).sort((a, b) => b.cost - a.cost);
   const chart = [...byDayMap.values()].map((row) => ({
     date: row.date,
-    codex: toCurrency(row.codexUsd),
-    claude: toCurrency(row.claudeUsd),
+    codex: toCurrency(row.codexUsd.costUsd),
+    claude: toCurrency(row.claudeUsd.costUsd),
   }));
   const sessions = [...sessionMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || b.occurredAt.localeCompare(a.occurredAt)
       || a.sourceId.localeCompare(b.sourceId) || a.sessionId.localeCompare(b.sessionId) || a.model.localeCompare(b.model))
-    .map((row) => ({ ...row, cost: toCurrency(row.costUsd), coverage: row.totalTokens ? row.coveredTokens / row.totalTokens : 0 }));
+    .map(({ correction: _correction, ...row }) => ({ ...row, cost: toCurrency(row.costUsd), coverage: row.totalTokens ? row.coveredTokens / row.totalTokens : 0 }));
   const byProject = [...byProjectMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || String(a.project || '').localeCompare(String(b.project || '')))
     .map((row) => ({
@@ -469,7 +574,7 @@ function buildAnalytics(store, days, settings, nowMs) {
       byProject,
       chart,
       sessions: sessions.slice(0, 8),
-      activityGrid: activityUsd.map((row) => row.map((value) => toCurrency(value))),
+      activityGrid: activityUsd.map((row) => row.map((value) => toCurrency(value.costUsd))),
     },
   };
 }
@@ -566,6 +671,18 @@ function getFableActivity(store, fableQuota, settings = store.getSettings(), now
   const throughMs = nowMs;
   const sinceMs = Number.isFinite(resetMs) && resetMs > nowMs ? resetMs - 7 * DAY_MS : nowMs - 7 * DAY_MS;
   const rate = Number(settings.usdToCurrency || 1);
+  const since = iso(sinceMs);
+  const through = iso(throughMs);
+  // Only a provider-defined window has a fixed lower bound. A trailing
+  // seven-day fallback may lose events between reads without a write.
+  const cacheable = !store.db.isTransaction && resetMs > nowMs;
+  const revision = cacheable && /** @type {{ revision: number }} */ (store.prepare(
+    "SELECT COALESCE(SUM(revision), 0) AS revision FROM analytics_revisions WHERE domain = 'price' OR (domain = 'usage' AND source_id = 'claude')").get()).revision;
+  const key = JSON.stringify([since, revision, rate, settings.currency]);
+  const cached = store.fableActivityCache;
+  if (cacheable && cached?.key === key && nowMs >= cached.at && nowMs < cached.until) {
+    return { ...cached.value, through };
+  }
   const rows = /** @type {FableModelUsage[]} */ (store.prepare(`
       SELECT model, COUNT(*) AS requests,
         COALESCE(SUM(input_tokens), 0) AS input_tokens,
@@ -581,7 +698,7 @@ function getFableActivity(store, fableQuota, settings = store.getSettings(), now
       WHERE source_id = 'claude' AND occurred_at >= ? AND occurred_at <= ?
         AND LOWER(COALESCE(model, '')) LIKE '%fable%'
       GROUP BY model
-    `).all(iso(sinceMs), iso(throughMs)));
+    `).all(since, through));
   const models = rows.map((row) => {
     const cost = store.calculateCost({ ...row, source_id: CLAUDE.ledgerSource });
     return {
@@ -594,10 +711,16 @@ function getFableActivity(store, fableQuota, settings = store.getSettings(), now
       covered: cost.covered,
     };
   }).sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
-  return { since: iso(sinceMs), through: iso(throughMs), currency: settings.currency, models };
+  const value = { since, through, currency: settings.currency, models };
+  if (cacheable) {
+    const next = /** @type {{ occurred_at: string } | undefined} */ (store.prepare(
+      "SELECT occurred_at FROM usage_events WHERE source_id = 'claude' AND occurred_at > ? ORDER BY occurred_at LIMIT 1").get(through));
+    store.fableActivityCache = { key, at: nowMs, until: next ? Date.parse(next.occurred_at) : resetMs, value };
+  }
+  return value;
 }
 
 module.exports = {
-  getCostAnalytics, analyticsRevision, getAnalytics, buildCostAnalytics, getSessionPage, getTaskPage, analyticsEvents,
+  getCostAnalytics, analyticsRevision, getAnalytics, buildCostAnalytics, getSessionPage, getTaskPage, summaryCosts,
   buildAnalytics, exportLedgerCsv, getDailyUsage, getFableActivity,
 };

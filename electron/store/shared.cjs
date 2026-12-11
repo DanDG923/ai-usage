@@ -78,6 +78,22 @@ function round(value, digits = 2) {
   return Math.round((Number(value) + Number.EPSILON) * factor) / factor;
 }
 
+// Kahan summation recovers the low bits lost while accumulating many small
+// charges. Keep the correction private and round only the converted total.
+/** @param {{ costUsd: number, correction?: number }} target @param {number} usd */
+function addUsd(target, usd) {
+  const delta = usd - (target.correction ?? 0);
+  const sum = target.costUsd + delta;
+  target.correction = (sum - target.costUsd) - delta;
+  target.costUsd = sum;
+}
+
+/** @param {number} usd @param {number} rate */
+function money(usd, rate) {
+  const amount = usd * rate;
+  return round(amount + Math.abs(amount) * Number.EPSILON, 2);
+}
+
 // Analytics call these once per usage event; constructing an Intl formatter
 // each time was the dominant cost of a snapshot, so they are cached per zone.
 // Callers on a hot path resolve the zone once and pass it in: the default
@@ -140,5 +156,5 @@ const WEEKDAY_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
 
 module.exports = {
   LEGACY_FABLE_BUCKET_NAME, DAY_MS, iso, validIso, optionalText, json,
-  quotaMetadata, round, dateKey, QUARTER_HOUR_MS, createLocalPartsLookup, WEEKDAY_INDEX,
+  quotaMetadata, round, money, addUsd, dateKey, QUARTER_HOUR_MS, createLocalPartsLookup, WEEKDAY_INDEX,
 };
