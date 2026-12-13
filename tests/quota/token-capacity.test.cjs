@@ -81,7 +81,7 @@ test('tiny rounded changes and one large interval never imply a precise capacity
 
 test('Codex cache reads and reasoning stay subsets; Claude cache categories stay additive', () => {
   const codex = fixture();
-  codex.events = codex.events.map((row) => ({ ...row, input_tokens: 600_000, cached_input_tokens: 200_000,
+  codex.events = codex.events.map((row) => ({ ...row, input_tokens: 700_000, cached_input_tokens: 200_000,
     cache_write_input_tokens: 100_000, cache_write_5m_input_tokens: 100_000, cache_write_1h_input_tokens: 0,
     output_tokens: 300_000, reasoning_output_tokens: 250_000 }));
   const codexResult = estimateTokenCapacity(codex);

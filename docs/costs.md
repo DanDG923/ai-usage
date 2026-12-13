@@ -37,6 +37,8 @@ Standard API rates took effect on 11 December 2026 for GPT-6.3 Astra and 17 Nove
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | $8 | $0.40 | $10 | $20 | $40 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | $2 | $0.10 | $2.50 | $5 | $10 |
 
+Codex input already includes cache reads and writes. Both are subtracted to find ordinary input and each is priced once. The CSV retains the original inclusive input count. Claude reports separate categories.
+
 Codex session logs provide one cache-write count without a retention duration. AI Usage estimates those writes using the shorter retention rate, even when a longer rate is in the catalogue.
 
 Earlier OpenAI models have the following built-in rates.

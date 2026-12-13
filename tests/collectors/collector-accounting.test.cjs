@@ -444,3 +444,44 @@ test('an old log archived after a restore invalidated its cursor is repaired fro
     assert.equal(store.getImportedFile(live).state.accountingVersion, undefined);
   });
 });
+
+test('Codex inclusive input survives import, tier grouping, dashboard, tasks, cycles and CSV', (t) => {
+  const { store, write } = fixture(t);
+  store.updateSettings({ currency: 'USD' });
+  const turn = { type: 'turn_context', payload: { model: 'gpt-6.3-astra', turn_id: 'root' } };
+  const rows = [272_000, 272_001, 272_000].map((input, i) => {
+    const row = tokenRecord(i);
+    row.payload.info.last_token_usage = { input_tokens: input, cached_input_tokens: 100_000,
+      ...(i === 2 ? {} : { cache_write_input_tokens: 10_000 }), output_tokens: 1000,
+      reasoning_output_tokens: 100, total_tokens: input + 1000 };
+    delete row.payload.info.total_token_usage;
+    return row;
+  });
+  write('.codex/sessions/usage.jsonl', [context[0], turn, ...rows]);
+  assert.equal(importLocalSessions(store).events, 3);
+  const raw = store.prepare('SELECT * FROM usage_events ORDER BY occurred_at').all();
+  assert.deepEqual(raw.map(row => row.input_tokens), [272000, 272001, 272000]);
+  const prices = raw.map(row => store.calculateCost(row));
+  assert.deepEqual(prices.map(p => p.longContext), [false, true, false]);
+  assert.deepEqual(prices.map(p => p.actualUsd), [1.476, 2.932016, 1.456]);
+  assert.equal(prices[0].withoutCacheUsd, 2.216);
+  const end = now + 10_000;
+  const settings = store.getSettings();
+  const { costs } = store.getDashboardSnapshot(7, end);
+  assert.equal(costs.actual, 5.86);
+  assert.equal(store.summaryCosts(7, settings, end).actual, 5.86);
+  assert.equal(costs.totalTokens, 819001);
+  assert.equal(costs.sessions[0].totalTokens, 819001);
+  assert.equal(costs.byProject[0].totalTokens, 819001);
+  const task = store.getTaskPage({ days: 7 }, end).rows[0];
+  assert.equal(task.inputTokens, 496001);
+  assert.equal(task.totalTokens, 819001);
+  const cycle = store.getCycleHistory('codex', { bucketId: 'codex:primary' }, settings, 8, end)[0];
+  assert.deepEqual([cycle.tokens, cycle.cost], [819001, 5.86]);
+  const csv = store.exportLedgerCsv(7, end).csv.trim().split('\r\n').slice(1);
+  assert.deepEqual(csv.map(line => Number(line.split(',').at(-2))), [1.476, 2.932016, 1.456]);
+  assert.equal(csv[0].split(',')[5], '272000');
+  store.updatePrice({ model: turn.payload.model, inputUsdPerMillion: 3, cacheWriteUsdPerMillion: 4,
+    cacheWrite1hUsdPerMillion: 5, cacheReadUsdPerMillion: 0.2, outputUsdPerMillion: 10 });
+  assert.equal(store.calculateCost(raw[0]).actualUsd, 0.556);
+});

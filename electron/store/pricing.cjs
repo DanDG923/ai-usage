@@ -48,7 +48,7 @@
  * @property {{ threshold: number, input: number, output: number }} [longContext]
  */
 
-const { cachedInputInsideInput } = require('../providers.mjs');
+const { ordinaryInputTokens, promptTokenCount } = require('../providers.mjs');
 const { iso } = require('./shared.cjs');
 
 const OPENAI_COMPARE_URL = 'https://developers.openai.com/api/docs/models/compare';
@@ -215,10 +215,9 @@ const LONG_CONTEXT_THRESHOLDS = [...new Set([...LONG_CONTEXT_PRICING.values()].m
 function contextTierSql(promptSql) {
   return LONG_CONTEXT_THRESHOLDS.map((threshold) => `(${promptSql} > ${threshold})`).join(' + ');
 }
-// Codex input includes its cached subset; Claude's categories are exclusive,
-// so cache reads join its prompt.
+// SQL equivalent of promptTokenCount, applied before summing requests.
 const CONTEXT_TIER_SQL = contextTierSql(`CASE WHEN source_id = 'codex'
-  THEN input_tokens ELSE input_tokens + cached_input_tokens END + cache_write_input_tokens`);
+  THEN input_tokens ELSE input_tokens + cached_input_tokens + cache_write_input_tokens END`);
 
 // Catalogue text fields come from the settings screen or a restored export.
 // They are stored and displayed, never dereferenced, so shape and length are
@@ -434,13 +433,10 @@ function calculateCost(store, row) {
   const million = 1_000_000;
   // Reasoning tokens are a subset of output_tokens in provider usage schemas.
   const output = Number(row.output_tokens || 0);
-  // OpenAI input totals include the cache-read subset. Claude's status-line
-  // fields are mutually exclusive categories, so only Codex needs removal.
-  const cachedInsideInput = cachedInputInsideInput(row.source_id);
-  const regularInput = cachedInsideInput
-    ? Math.max(0, Number(row.input_tokens || 0) - Number(row.cached_input_tokens || 0))
-    : Number(row.input_tokens || 0);
+  const input = Number(row.input_tokens || 0);
+  const read = Number(row.cached_input_tokens || 0);
   const cacheWriteTotal = Number(row.cache_write_input_tokens || 0);
+  const regularInput = ordinaryInputTokens(row.source_id, input, read, cacheWriteTotal);
   let cacheWrite5m = Number(row.cache_write_5m_input_tokens || 0);
   let cacheWrite1h = Number(row.cache_write_1h_input_tokens || 0);
   if (cacheWrite5m + cacheWrite1h === 0 && cacheWriteTotal > 0) cacheWrite5m = cacheWriteTotal;
@@ -453,9 +449,7 @@ function calculateCost(store, row) {
   // instead of applying this rule to totals.
   // Resolve through the catalogue row so dated supported model suffixes inherit
   // the rule, while similarly priced models such as codex-auto-review do not.
-  const promptTokens = cachedInsideInput
-    ? Number(row.input_tokens || 0) + cacheWriteTotal
-    : Number(row.input_tokens || 0) + cacheWriteTotal + Number(row.cached_input_tokens || 0);
+  const promptTokens = promptTokenCount(row.source_id, input, read, cacheWriteTotal);
   const rule = LONG_CONTEXT_PRICING.get(price.model);
   const longContext = rule !== undefined && (row.contextTier != null
     ? row.contextTier > LONG_CONTEXT_THRESHOLDS.indexOf(rule.threshold)
@@ -465,7 +459,7 @@ function calculateCost(store, row) {
   const inputCost = regularInput * price.input_usd_per_million * inputMultiplier;
   const cacheWrite5mCost = cacheWrite5m * price.cache_write_usd_per_million * inputMultiplier;
   const cacheWrite1hCost = cacheWrite1h * price.cache_write_1h_usd_per_million * inputMultiplier;
-  const cacheReadCost = Number(row.cached_input_tokens || 0) * price.cache_read_usd_per_million * inputMultiplier;
+  const cacheReadCost = read * price.cache_read_usd_per_million * inputMultiplier;
   const outputCost = output * price.output_usd_per_million * outputMultiplier;
   const actualUsd = (inputCost + cacheWrite5mCost + cacheWrite1hCost + cacheReadCost + outputCost) / million;
   const withoutCacheUsd = (

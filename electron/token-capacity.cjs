@@ -5,7 +5,7 @@ const { FORECAST_LOOKBACK_MS } = require('./quota-time.cjs');
 const { evidenceTimes, normaliseObservation } = require('./quota-evidence.cjs');
 const { OFFICIAL_PROVENANCES: CALIBRATION_PROVENANCES } = require('./quota-provenance.mjs');
 const { present } = require('./present.cjs');
-const { CLAUDE, CLAUDE_MODEL_IDS, CODEX, cachedInputInsideInput, claudeModelFamily, isWeeklyBucket, providerById } = require('./providers.mjs');
+const { CLAUDE, CLAUDE_MODEL_IDS, CODEX, cachedInputInsideInput, ordinaryInputTokens, claudeModelFamily, isWeeklyBucket, providerById } = require('./providers.mjs');
 
 /** @typedef {import('./types').ObservationRow} ObservationRow */
 /**
@@ -212,8 +212,8 @@ function normalizeEvent(row, scope, nowMs) {
   const fields = /** @type {const} */ (['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens']);
   const [input, read, write, output, reasoning] = fields.map((field) => row[field] ?? 0);
   if (![input, read, write, output, reasoning].every((value) => Number.isSafeInteger(value) && value >= 0)
-    || reasoning > output || (cachedInputInsideInput(scope.eventSource) && read > input)) return { at, invalid: /** @type {const} */ (true) };
-  const mix = { input: cachedInputInsideInput(scope.eventSource) ? input - read : input,
+    || reasoning > output || (cachedInputInsideInput(scope.eventSource) && read + write > input)) return { at, invalid: /** @type {const} */ (true) };
+  const mix = { input: ordinaryInputTokens(scope.eventSource, input, read, write),
     cacheRead: read, cacheWrite: write, output };
   const tokens = Object.values(mix).reduce((sum, value) => sum + value, 0);
   if (!Number.isSafeInteger(tokens)) return { at, invalid: /** @type {const} */ (true) };

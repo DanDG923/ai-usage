@@ -1,3 +1,4 @@
+import { promptTokenCount } from '../../../electron/providers.mjs';
 import { localDateKey } from '../../lib';
 import type { CostAnalytics } from '../../types';
 
@@ -7,9 +8,7 @@ export function cacheHitRate(costs: CostAnalytics) {
   let prompt = 0;
   for (const row of costs.byModel) {
     cached += row.cachedInputTokens;
-    prompt += row.inputTokens + row.cacheWriteInputTokens;
-    // Codex reports cached input as a subset of input; Claude reports it separately.
-    if (row.sourceId !== 'codex') prompt += row.cachedInputTokens;
+    prompt += promptTokenCount(row.sourceId, row.inputTokens, row.cachedInputTokens, row.cacheWriteInputTokens);
   }
   return prompt > 0 ? cached / prompt : null;
 }

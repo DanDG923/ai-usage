@@ -330,3 +330,16 @@ test('the cache saving bars keep their proportion for small totals, and an empty
   assert.match(empty, /class="with-cache"[\s\S]*?--fill:2%/);
   assert.match(text(empty), /Recorded token price coverage — No usage in this period/);
 });
+
+test('Codex inclusive input counts cache writes once in the cache hit rate and ordinary input cell', async () => {
+  const { cacheHitRate } = await server.ssrLoadModule('/src/components/details/cost-math.ts');
+  const snapshot = structuredClone(demoSnapshot);
+  const row = { ...snapshot.costs.byModel[0], sourceId: 'codex', inputTokens: 100000,
+    cachedInputTokens: 50000, cacheWriteInputTokens: 10000, cacheWrite5mInputTokens: 10000 };
+  snapshot.costs.byModel = [row];
+  assert.equal(cacheHitRate(snapshot.costs), 0.5);
+  const table = costsPage(snapshot).match(/<table class="costs-table model-table">[\s\S]*?<\/table>/)[0];
+  assert.ok(text(table).includes(lib.compactNumber(40000) + ' tokens'));
+  snapshot.costs.byModel.push({ ...row, sourceId: 'claude', inputTokens: 40000 });
+  assert.equal(cacheHitRate(snapshot.costs), 0.5);
+});

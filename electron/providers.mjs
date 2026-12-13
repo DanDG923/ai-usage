@@ -268,12 +268,33 @@ const cachedInsideInput = new Set(PROVIDERS.filter((provider) => provider.cached
 
 /**
  * Whether a usage event recorded under this ledger source counts its cached
- * input inside its input. Then the uncached part is input minus cached, and
- * cached can never exceed input.
+ * reads and writes inside its reported input.
  * @param {unknown} ledgerSource
  */
 export function cachedInputInsideInput(ledgerSource) {
   return cachedInsideInput.has(ledgerSource);
+}
+
+// The ledger keeps provider-native counts. Codex input includes both cache
+// categories, while Claude's input, reads and writes are disjoint.
+/**
+ * @param {unknown} source
+ * @param {number} input
+ * @param {number} read
+ * @param {number} write
+ */
+export function ordinaryInputTokens(source, input, read, write) {
+  return cachedInputInsideInput(source) ? Math.max(0, input - read - write) : input;
+}
+
+/**
+ * @param {unknown} source
+ * @param {number} input
+ * @param {number} read
+ * @param {number} write
+ */
+export function promptTokenCount(source, input, read, write) {
+  return cachedInputInsideInput(source) ? input : input + read + write;
 }
 
 /**

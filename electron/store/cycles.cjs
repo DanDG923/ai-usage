@@ -14,7 +14,7 @@
 /** @typedef {Required<import('./pricing.cjs').PricedUsage>} TierUsage One model's tokens in a window, summed within a long-context tier. */
 
 const { MAX_QUOTA_RESET_AHEAD_MS, QUOTA_CLOCK_SKEW_MS } = require('../quota-time.cjs');
-const { cachedInputInsideInput, ledgerSourceOf, providerById } = require('../providers.mjs');
+const { promptTokenCount, ledgerSourceOf, providerById } = require('../providers.mjs');
 const { CONTEXT_TIER_SQL } = require('./pricing.cjs');
 const { iso, round, money, addUsd } = require('./shared.cjs');
 
@@ -208,12 +208,8 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
             GROUP BY model, contextTier`).iterate(eventSource, window.startIso, window.endIso, ...modelPattern));
         for (const event of events) {
           addUsd(window, store.calculateCost(event).actualUsd);
-          // Codex reports cached input as a subset of input; Claude reports it
-          // separately. Same rule as buildCostAnalytics so the two tables agree.
-          window.tokens += cachedInputInsideInput(event.source_id)
-            ? Number(event.input_tokens) + Number(event.cache_write_input_tokens) + Number(event.output_tokens)
-            : Number(event.input_tokens) + Number(event.cached_input_tokens)
-              + Number(event.cache_write_input_tokens) + Number(event.output_tokens);
+          window.tokens += promptTokenCount(event.source_id, event.input_tokens,
+            event.cached_input_tokens, event.cache_write_input_tokens) + event.output_tokens;
         }
         if (cache) {
           cache.set(key, { revision, end: window.endIso, usd: window.costUsd, tokens: window.tokens });
