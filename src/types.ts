@@ -27,6 +27,8 @@ export type Forecast = {
   reservePercent?: number;
   /** Historical days with reduced influence on the expected forecast after an early reset. */
   resetAdjustment?: { resetAt: string; dates: string[]; weight: number };
+  /** One unusually busy workday would otherwise set the expected pace. */
+  paceLimited?: boolean;
   series: { observed: Point[]; expected: Point[]; heavy: Point[] };
 };
 

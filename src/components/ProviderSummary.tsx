@@ -40,20 +40,32 @@ export const DEFAULT_SCHEDULE: ScheduleSettings = {
 };
 
 function ForecastAdjustmentNotes({ view }: { view: ProviderView }) {
-  // Include a weekly adjustment even when the card headlines a more urgent
-  // five-hour window. The bucket label keeps the explanation attached to its forecast.
+  // Keep each explanation attached to the window whose forecast changed.
   return quotaWindows(view.quota).map((window) => {
-    const adjustment = window.forecast.resetAdjustment;
-    if (window.forecast.expired || !adjustment?.dates.length || adjustment.weight >= 1) return null;
+    const { expired, resetAdjustment, paceLimited } = window.forecast;
+    const earlyReset = Boolean(resetAdjustment?.dates.length && resetAdjustment.weight < 1);
+    if (expired || (!earlyReset && !paceLimited)) return null;
     return (
       <p className="provider-adjustment-note" key={window.bucketId}>
         <Info aria-hidden="true" />
         <span>
-          <span>
-            <strong>{window.bucketName}:</strong> Heavy usage before an early reset has less influence on the expected
-            forecast.
-          </span>
-          <small>Recorded usage is kept; the heavier case still includes it.</small>
+          {earlyReset ? (
+            <span>
+              <strong>{window.bucketName}:</strong> Heavy usage before an early reset has less influence on the expected
+              forecast.
+            </span>
+          ) : (
+            <span>
+              <strong>{window.bucketName}</strong> · A single burst has less influence on your expected pace.
+            </span>
+          )}
+          {earlyReset && paceLimited ? (
+            <small>A separate burst also has less influence. Your balance includes all usage.</small>
+          ) : paceLimited ? (
+            <small>Your balance includes all usage. Another busy day can raise the forecast.</small>
+          ) : (
+            <small>Recorded usage is kept; the heavier case still includes it.</small>
+          )}
         </span>
       </p>
     );

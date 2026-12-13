@@ -174,10 +174,13 @@ test('a recorded change rescales earlier readings so the step at the change is n
   assert.equal(rescaled.learnedSamples, original.learnedSamples);
   assert.ok(rescaled.workingPace < original.workingPace / 2,
     `the thirteen-point step is three points of use once rescaled (${rescaled.workingPace} vs ${original.workingPace})`);
-  // Expressed in today's allowance the earlier days were six points each, so
-  // the heavier case is built from those days rather than from the step.
-  assert.ok(rescaled.heavyRemaining < 100 && Math.abs(rescaled.heavyRemaining - original.heavyRemaining) < 5,
-    `heavier-use evidence comes from real days either way (${rescaled.heavyRemaining} vs ${original.heavyRemaining})`);
+  // Before the change is recorded, the heavier case allows another apparent
+  // 13-point burst. Once rescaled, both paths must match steady six-point days.
+  const steady = observations.map((entry, i) => row(entry.observedAt, i * 3));
+  assert.equal(original.paceLimited, true);
+  assert.equal(rescaled.paceLimited, undefined);
+  assert.deepEqual(rescaled, forecastQuota(steady, options));
+  assert.ok(rescaled.heavyRemaining > original.heavyRemaining);
   assert.deepEqual(forecastQuota(observations, { ...options, allowanceChanges: [change({ source: 'codex' })] }), original,
     'a change for another subscription leaves the forecast untouched');
   assert.deepEqual(forecastQuota(observations, { ...options, allowanceChanges: [] }), original);

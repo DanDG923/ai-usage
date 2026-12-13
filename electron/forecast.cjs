@@ -12,6 +12,7 @@
 //   forecast/samples.cjs     6  derive learning samples
 //   forecast/anchors.cjs     7  the pace of the window itself
 //   forecast/daily-shape.cjs 8  use by local day
+//   forecast/pace-limits.cjs    sustainable pace across distinct working days
 //   forecast/rates.cjs       9  the rates to project with
 //   forecast/series.cjs     10  the expected and heavier paths to the reset
 //   forecast/assess.cjs     11  safe pace, confidence and state
@@ -79,17 +80,17 @@ function forecastQuota(observations, options = {}) {
 
   // Stages six to eleven, with each day at the influence it is given. They
   // run once with every day in full and, where an early reset followed an
-  // unusually heavy day, again with that day discounted.
+  // unusually heavy day, again with that day discounted. Reserve those dates
+  // in both passes so the general burst rule never discounts them twice.
+  const adjustment = earlyResetAdjustment(rows, settings, nowMs);
   /** @param {Map<string, number> | null} dayWeights */
   const forecastWith = (dayWeights) => {
-    const model = learnModel(view, settings, dayWeights, options.learningCache);
+    const model = learnModel(view, settings, dayWeights, options.learningCache, adjustment?.dates);
     const projection = projectToReset(view, settings.schedule, model);
     return projection ? assessForecast(view, settings, model, projection) : unknownForecast({ observed, staleHours });
   };
   const ordinary = forecastWith(null);
-  if (ordinary.expectedRemaining == null) return ordinary;
-  const adjustment = earlyResetAdjustment(rows, settings, nowMs);
-  if (!adjustment) return ordinary;
+  if (ordinary.expectedRemaining == null || !adjustment) return ordinary;
   const adjusted = forecastWith(new Map(adjustment.dates.map((day) => [day, adjustment.weight])));
   return withEarlyReset(ordinary, adjusted, adjustment, settings);
 }

@@ -431,6 +431,23 @@ test('an applied early-reset adjustment explains reduced expected influence whil
   assert.doesNotMatch(text(html), /purchase|paid reset|credit redeemed/i);
 });
 
+test('a burst explains the weekly pace separately from early resets and disappears on expiry', () => {
+  const snapshot = structuredClone(demoSnapshot);
+  const weekly = snapshot.quotas.codex.windows[0];
+  weekly.forecast.paceLimited = true;
+  const card = (data) => text(render(ProviderSummary, { view: providerViews(data)[0], nowMs: Date.parse(data.generatedAt) }));
+  const content = card(snapshot);
+  assert.match(content, /Codex weekly .*burst.*expected pace/);
+  assert.match(content, /Your balance includes all usage/);
+  assert.doesNotMatch(content, /early reset/);
+  assert.match(text(render(ProviderDetail, { snapshot, provider: 'codex', onBack() {} })), /busy days repeat/);
+  weekly.forecast.resetAdjustment = { resetAt: snapshot.generatedAt, dates: ['2026-09-06'], weight: 0.25 };
+  assert.match(card(snapshot), /early reset.*separate burst/);
+  const expired = expiredSnapshot();
+  expired.quotas.codex.windows[0].forecast.paceLimited = true;
+  for (const data of [expired, demoSnapshot]) assert.doesNotMatch(card(data), /burst.*expected pace/);
+});
+
 test('a weekly reset adjustment stays visible alongside a critical five-hour session window', () => {
   const snapshot = structuredClone(demoSnapshot);
   const weekly = snapshot.quotas.codex.windows[0];

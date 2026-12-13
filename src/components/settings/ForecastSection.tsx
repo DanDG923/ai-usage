@@ -152,8 +152,8 @@ export function ForecastSection({
                 onCommit={(value) => update({ forecastFallbackRate: value })}
               />
               <SettingNote>
-                History is weighted by recency, hour, weekday, and current momentum. Codex, Claude, and Fable learn
-                independently; the heavier case uses the busy end of each source’s observed pattern.
+                Each allowance learns your usual hours and days separately. With enough history, a single burst has less
+                influence on the weekly forecast. Another busy day can raise the expected pace.
               </SettingNote>
             </div>
           </details>

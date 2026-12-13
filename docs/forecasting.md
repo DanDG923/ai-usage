@@ -12,11 +12,25 @@ Codex, overall Claude, and Fable each have an independent learner. Repeated poll
 - your configured active-day schedule; and
 - the busy end of learned daily use for the **Heavier** scenario (see below).
 
+### What happens after an unusually busy day
+
+Every point spent comes off your balance immediately. For allowances longer than a day, AI Usage also checks whether the pace it would project is typical for you. For example, suppose you use 3 percentage points on each of three days, then 30 on the fourth. You have **61% left**. With the same hours available every day and three days to reset, the expected forecast allows up to **4.5 points a day** in this example. The **Heavier** forecast allows for another 30-point day.
+
+AI Usage makes this comparison separately for scheduled and off-schedule hours. It needs a provider percentage, read automatically or entered by hand, and at least three earlier days with measured use of the same allowance in the last 28 days. A day starts at your configured start hour, so working past midnight usually counts as one session. Repeated polls add no extra days. A gap longer than one local day cannot establish a single burst. The forecast still accounts for usage during the gap.
+
+The comparison leaves out the busiest candidate day and any day still in progress when estimating your usual pace. It starts with the median and adds room for variation. The margin is the largest of half the median, one percentage point spread over that part of a typical day, and 1.5 times the median absolute deviation. With a steady 3 points a day, the margin is 1.5 points.
+
+A second busy day in the last three days raises the limit to the pace supported by both days. For instance, a 30-point day followed by a 7-point day supports 7 points a day. This means the expected forecast can take a second day to catch up when your workload genuinely increases. Check **Heavier** if you plan another intensive session.
+
+The provider card explains when this changes the expected pace. Five-hour limits keep their own short-term forecast. Ignored dates take precedence, and a day already adjusted for an early reset is handled only by that rule.
+
 ### The heavier scenario
 
 The **Heavier** scenario uses the busy end of learned daily use, phased in across seven historical days separately for scheduled and off-schedule use. Until that history accumulates, the scenario stays closer to its baseline of 22% above expected consumption; the latest observed day does not count as a completed historical day.
 
-The busiest learned day is repeated in full for the first day ahead; beyond that, the margin above the expected path grows with the square root of elapsed days, because a heavier week is not seven consecutive peak days. A heavier case that would leave less than the hard-limit margin at reset puts the window on watch.
+The usual heavier-use margin applies in full for the first day. Beyond that, the cumulative margin grows with the square root of elapsed days. A heavier case that would leave less than the hard-limit margin at reset puts the window on watch.
+
+After a burst in this window, **Heavier** also checks what would happen if you repeated that workload once over the available scheduled or off-schedule hours. For each hour the forecast uses the larger of the two amounts to avoid counting the same use twice. New readings at your usual pace gradually reduce this extra allowance for a repeat after one day and remove it after three. Refreshing without a new reading cannot clear the warning.
 
 ### Readings and intervals
 
@@ -62,7 +76,7 @@ If a clearly early replenishment follows an unusually heavy day, the expected fo
 - reliable daily coverage and at least three earlier comparison days; and
 - the preceding day's use to be at least three times typical and at least 10 percentage points higher.
 
-An ordinary reset, sparse history, or a heavy day alone does not trigger this adjustment.
+An ordinary reset, sparse history, or a heavy day alone does not trigger the early-reset adjustment.
 
 This reduces the influence of that day's usage and observation time together; it does not pretend fewer tokens or allowance were consumed. Recorded usage, the provider balance, and the heavier-use scenario retain the real activity. A note on the provider card explains when the adjustment applies. Explicitly ignored dates still take precedence. The app recognises the observed replenishment pattern but does not infer whether a credit was redeemed or why the provider reset the allowance.
 

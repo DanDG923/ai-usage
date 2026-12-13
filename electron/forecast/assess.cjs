@@ -90,12 +90,12 @@ function evidenceBehind(modelSamples, clusters, excluded, staleHours) {
 function assessForecast(view, settings, model, projection) {
   const { nowMs, resetMs, clusters, observed, staleHours } = view;
   const { schedule, reservePercent, paceRiskThreshold, watchRemainingThreshold, excluded } = settings;
-  const { modelSamples, sustainableOffSchedulePace, recent, globalRate, anchor, windowPace } = model;
+  const { modelSamples, sustainableOffSchedulePace, recent, globalRate, anchor, windowPace, limits } = model;
   const { estimatedCurrent, expectedRemaining, heavyRemaining } = projection;
   const activeHoursLeft = activeHoursBetween(nowMs, resetMs, schedule);
   const elapsedHoursLeft = Math.max(0, (resetMs - nowMs) / HOUR_MS);
   const offHoursLeft = Math.max(0, elapsedHoursLeft - activeHoursLeft);
-  const offProjectedPace = sustainableOffSchedulePace;
+  const offProjectedPace = Math.min(sustainableOffSchedulePace, limits.offSchedule?.rate ?? Infinity);
   const safePace = activeHoursLeft > 0
     ? Math.max(0, estimatedCurrent - reservePercent - offProjectedPace * offHoursLeft) / activeHoursLeft
     : 0;
@@ -103,7 +103,8 @@ function assessForecast(view, settings, model, projection) {
   // active hour, so the pace measured against it must be the anchored
   // projection, not the conditional while-working burst rate.
   const workingPace = recent || globalRate;
-  const recentPace = anchor ? anchor.rate * anchor.weight + workingPace * (1 - anchor.weight) : workingPace;
+  const anchored = anchor ? anchor.rate * anchor.weight + workingPace * (1 - anchor.weight) : workingPace;
+  const recentPace = Math.min(anchored, limits.active?.rate ?? Infinity);
   // A positive pace against a zero active-hours budget is over the limit, not
   // zero risk. Keep the sentinel finite so snapshots remain JSON-safe. When
   // there are no active hours left, active pace is irrelevant to this reset.
@@ -120,6 +121,7 @@ function assessForecast(view, settings, model, projection) {
     staleHours, estimatedCurrentRemaining: estimatedCurrent, currentIsEstimated: staleHours > ESTIMATED_AFTER_STALE_HOURS,
     exhaustsAt: exhaustionTime(projection.expected),
     heavyExhaustsAt: exhaustionTime(projection.heavy),
+    ...(projection.paceLimited || (activeHoursLeft > 0 && recentPace < anchored) ? { paceLimited: true } : {}),
     reservePercent,
     series: { observed, expected: projection.expected, heavy: projection.heavy },
   };

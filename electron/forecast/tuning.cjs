@@ -93,6 +93,19 @@ const MIN_RECENT_WEIGHT = 0.1;
 // ...nor more than this.
 const MAX_RECENT_WEIGHT = 0.38;
 
+// ---- Distinguishing a burst from a new daily pace ----
+
+// Compare a busy day with recent days on which this allowance actually moved.
+const PACE_HISTORY_DAYS = 28;
+const MIN_PACE_HISTORY_DAYS = 3;
+// Leave room for ordinary variation, including one whole percentage step
+// where a provider rounds its readings or the usual night is completely quiet.
+const PACE_MIN_EXTRA_POINTS = 1;
+const PACE_RELATIVE_MARGIN = 0.5;
+const PACE_DEVIATION_MULTIPLE = 1.5;
+// Two days at a higher pace within this span are evidence for that pace.
+const PACE_CONFIRMATION_DAYS = 3;
+
 // ---- The heavier scenario ----
 
 // The heavier scenario starts this far above expected consumption (22%).
@@ -197,6 +210,8 @@ module.exports = {
   MAX_LEARNABLE_RISE_POINTS, MAX_PRIOR_ANCHOR_WEIGHT, MAX_RECENT_WEIGHT, MAX_RESERVE_PERCENT, MIN_CONFIDENCE,
   MIN_DAYS_FOR_HEAVY_PERCENTILE, MIN_HOUR_SAMPLES, MIN_PRIOR_WINDOW_ACTIVE_HOURS, MIN_PRIOR_WINDOW_MINUTES,
   MIN_QUIET_SPAN_MS, MIN_RECENT_WEIGHT, MIN_SAMPLE_HOURS, MIN_SAMPLES_FOR_RECENT_BLEND, MIN_WEEKDAY_HOUR_SAMPLES,
-  MIN_WINDOW_PACE_HOURS, OBSERVED_DISPLAY_MS, OFF_WINDOW_FULL_TRUST_HOURS, RATE_NEIGHBOUR_HOURS, RECENT_DECAY_MS,
+  MIN_PACE_HISTORY_DAYS, MIN_WINDOW_PACE_HOURS, OBSERVED_DISPLAY_MS, OFF_WINDOW_FULL_TRUST_HOURS,
+  PACE_CONFIRMATION_DAYS, PACE_DEVIATION_MULTIPLE, PACE_HISTORY_DAYS, PACE_MIN_EXTRA_POINTS, PACE_RELATIVE_MARGIN,
+  RATE_NEIGHBOUR_HOURS, RECENT_DECAY_MS,
   RECENT_WEIGHT_SAMPLE_DIVISOR, RECENT_WINDOW_MS, RESET_DRIFT_PER_ELAPSED, SAMPLE_AGE_DECAY_DAYS, WATCH_PACE_SHARE,
 };

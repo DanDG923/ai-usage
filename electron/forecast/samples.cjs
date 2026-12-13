@@ -22,7 +22,9 @@ const { sameWindowDrift } = require('./windows.cjs');
  * What one interval between two readings teaches, for one phase of the day.
  * @typedef {object} LearningSample
  * @property {number} rate Allowance points per hour across the span the rise is smoothed over.
+ * @property {number} startedAt Start of the actual observation interval, before rate smoothing.
  * @property {number} observedAt When the interval ended.
+ * @property {boolean} confirmed Both ends are recognised allowance readings.
  * @property {number} weekday The local weekday of the middle of the time covered.
  * @property {number} hour The local hour of the middle of the time covered.
  * @property {number} weight Less for older and for estimated readings.
@@ -89,7 +91,9 @@ function addIntervalSamples(samples, before, after, schedule, nowMs, rateElapsed
     const midpoint = new Date(group.midpointHours / group.coveredHours);
     samples.push({
       rate,
+      startedAt: before.observedAt,
       observedAt: after.observedAt,
+      confirmed: before.resetEvidence && after.resetEvidence,
       weekday: midpoint.getDay(),
       hour: midpoint.getHours(),
       weight: Math.exp(-ageDays / SAMPLE_AGE_DECAY_DAYS) * provenanceWeight,
