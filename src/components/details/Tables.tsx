@@ -1,4 +1,4 @@
-import { ordinaryInputTokens } from '../../../electron/providers.mjs';
+import { ordinaryInputTokens } from '../../../electron/dashboard-decision.mjs';
 import { memo } from 'react';
 import { compactNumber, money, percent, priceCoverage, projectName, shortDate, sourceLabel } from '../../lib';
 import type { CostAnalytics, ModelCost } from '../../types';

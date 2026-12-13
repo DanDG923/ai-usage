@@ -82,7 +82,7 @@ On the next normal collection, each eligible local log is re-read once to backfi
 
 ## Other Details views
 
-The Details screen also groups the ledger **by project**, using the working directory each Codex or Claude session ran in, and shows **reset cycles**: the peak percentage each past allowance window reached and what that window's tokens are worth today.
+The Details screen also groups the ledger **by project**, using the working directory recorded for each Codex turn or Claude message, with the session directory as a fallback, and shows **reset cycles**: the peak percentage each past allowance window reached and what that window's tokens are worth today. A cycle with missing prices shows a lower bound or **Unpriced**.
 
 **Export CSV…** writes the ledger for the last 30, 90, or 365 local calendar days, the same days as the dashboard's analysis period, with the per-record API-equivalent, and **Copy summary** puts a plain-text version of every allowance on the clipboard.
 

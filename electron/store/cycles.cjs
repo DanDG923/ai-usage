@@ -168,6 +168,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
       endIso: iso(Math.min(endMs, nowMs)),
       costUsd: 0,
       tokens: 0,
+      coveredTokens: 0,
     };
   });
   // A reading can change the peak without changing a single token. Reuse
@@ -195,6 +196,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
               .get(eventSource, previous.end, window.endIso)))) {
           window.costUsd = previous.usd;
           window.tokens = previous.tokens;
+          window.coveredTokens = previous.coveredTokens;
           continue;
         }
         const events = /** @type {IterableIterator<TierUsage>} */ (store.prepare(`SELECT source_id, model,
@@ -207,18 +209,21 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
             FROM usage_events WHERE source_id = ? AND occurred_at >= ? AND occurred_at < ? ${modelFilter}
             GROUP BY model, contextTier`).iterate(eventSource, window.startIso, window.endIso, ...modelPattern));
         for (const event of events) {
-          addUsd(window, store.calculateCost(event).actualUsd);
-          window.tokens += promptTokenCount(event.source_id, event.input_tokens,
+          const cost = store.calculateCost(event);
+          addUsd(window, cost.actualUsd);
+          const tokens = promptTokenCount(event.source_id, event.input_tokens,
             event.cached_input_tokens, event.cache_write_input_tokens) + event.output_tokens;
+          window.tokens += tokens;
+          if (cost.covered) window.coveredTokens += tokens;
         }
         if (cache) {
-          cache.set(key, { revision, end: window.endIso, usd: window.costUsd, tokens: window.tokens });
+          cache.set(key, { revision, end: window.endIso, usd: window.costUsd, tokens: window.tokens, coveredTokens: window.coveredTokens });
           if (cache.size > 96) cache.delete(cache.keys().next().value);
         }
       }
     });
   }
-  return windows.map(({ row, endMs, windowMinutes, startIso, costUsd, tokens }) => ({
+  return windows.map(({ row, endMs, windowMinutes, startIso, costUsd, tokens, coveredTokens }) => ({
     resetsAt: row.resets_at,
     endsAt: iso(endMs),
     startsAt: startIso,
@@ -229,6 +234,7 @@ function buildCycleHistory(store, sourceId, quota, settings = store.getSettings(
     lastObservedAt: row.last_observed_at,
     current: endMs > nowMs,
     cost: money(costUsd, rate),
+    coverage: tokens ? coveredTokens / tokens : 1,
     tokens,
   }));
 }

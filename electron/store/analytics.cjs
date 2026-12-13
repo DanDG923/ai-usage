@@ -534,6 +534,8 @@ function buildAnalytics(store, days, settings, nowMs) {
     date: row.date,
     codex: toCurrency(row.codexUsd.costUsd),
     claude: toCurrency(row.claudeUsd.costUsd),
+    // Weekly comparisons must sum before rounding to currency precision.
+    unroundedTotal: (row.codexUsd.costUsd + row.claudeUsd.costUsd) * rate,
   }));
   const sessions = [...sessionMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || b.occurredAt.localeCompare(a.occurredAt)

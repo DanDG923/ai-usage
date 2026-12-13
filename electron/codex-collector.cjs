@@ -447,6 +447,12 @@ function* sessionEntries(lines, state, onRejected = /** @type {(message: string)
       && Date.parse(entry.timestamp) <= /** @type {number} */ (state.copiedUntil)) continue;
     if (entry.type === 'turn_context') {
       state.model = entry.payload?.model || state.model;
+      // A turn can change the working directory for subsequent requests.
+      // Copied history belongs to the parent and cannot move the fork.
+      if (typeof entry.payload?.cwd === 'string' && entry.payload.cwd.trim()
+        && (state.copiedUntil == null || Date.parse(entry.timestamp) > state.copiedUntil)) {
+        state.project = entry.payload.cwd.trim();
+      }
       state.taskId = textId(entry.payload?.root_turn_id)
         || (state.agent?.agentKind === 'main' ? textId(entry.payload?.turn_id) : null);
     }
@@ -481,13 +487,21 @@ function eventKeyFor(state, timestamp) {
 /**
  * @param {Store} store
  * @param {SessionState} state
- * @param {string} eventKey
+ * @param {CodexUsageEvent} event
  */
-function parentFiledKey(store, state, eventKey) {
+function parentFiledKey(store, state, event) {
+  const { eventKey } = event;
   const prefix = `codex:${state.sessionId}:`;
   if (!state.copiedFrom || !eventKey.startsWith(prefix)) return null;
   const key = `codex:${state.copiedFrom}:${eventKey.slice(prefix.length)}`;
-  return store.prepare('SELECT 1 AS found FROM usage_events WHERE event_key = ?').get(key) ? key : null;
+  // A parent and child can finish in the same millisecond. Only a matching
+  // importer record is evidence that this request was already filed.
+  if (!retainedSnapshotExists(store, key, { ...event, sessionId: state.copiedFrom })) return null;
+  const previous = /** @type {{ model: string | null, task: string | null } | undefined} */ (
+    store.prepare(`SELECT model, json_extract(metadata_json, '$.taskId') AS task
+      FROM usage_events WHERE event_key = ?`).get(key));
+  return previous && previous.model === (event.model || null)
+    && (!previous.task || previous.task === event.metadata.taskId) ? key : null;
 }
 
 // Session logs repeat the same rate-limit reading on almost every token
@@ -798,7 +812,7 @@ function importLocalSessions(store, days = 120) {
             const previousSnapshot = state.lastTokenSnapshot;
             const duplicate = fingerprint && fingerprint === previousSnapshot?.fingerprint
               && retainedSnapshotExists(store, previousSnapshot.eventKey, event);
-            const parentKey = !migration.blocked.has(event.eventKey) && !duplicate ? parentFiledKey(store, state, event.eventKey) : null;
+            const parentKey = !migration.blocked.has(event.eventKey) && !duplicate ? parentFiledKey(store, state, event) : null;
             if (migration.blocked.has(event.eventKey)) {
               state.lastTokenSnapshot = null;
               rejected += 1;

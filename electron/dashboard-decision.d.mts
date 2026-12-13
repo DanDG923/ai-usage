@@ -1,5 +1,8 @@
 import type { DashboardVerdict, Settings, Snapshot } from '../src/types';
 
+export function ordinaryInputTokens(source: string, input: number, read: number, write: number): number;
+export function promptTokenCount(source: string, input: number, read: number, write: number): number;
+
 export const SOURCES: { id: 'codex' | 'claude' | 'fable'; healthId: string; label: string }[];
 export function subscriptionVisible(settings: Partial<Settings> | undefined, providerId: string): boolean;
 export function buildDashboardVerdict(snapshot?: {

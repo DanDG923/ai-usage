@@ -259,6 +259,19 @@ function priceSourceUrl(value) {
 // has a row rather than silently borrowing its predecessor's.
 const VERSION_SUFFIX = /^(?:\d{8}|\d{4}(?:-\d{2}){0,2})$/;
 
+// An exact snapshot override changes the rates, but the model family still
+// determines the threshold. Share the catalogue's date-only suffix rule.
+/** @param {string} model */
+function longContextRule(model) {
+  const name = model.toLowerCase();
+  const direct = LONG_CONTEXT_PRICING.get(name);
+  if (direct || BUILT_IN_PRICE_BY_MODEL.has(name)) return direct;
+  for (const [base, rule] of LONG_CONTEXT_PRICING) {
+    if (name.startsWith(`${base}-`) && VERSION_SUFFIX.test(name.slice(base.length + 1))) return rule;
+  }
+  return undefined;
+}
+
 // Analytics runs resolve the same handful of model names thousands of times.
 // Inside `withPriceCache` every lookup after the first is a Map hit and the
 // catalogue is read once; outside it, each call reads the live table.
@@ -450,7 +463,7 @@ function calculateCost(store, row) {
   // Resolve through the catalogue row so dated supported model suffixes inherit
   // the rule, while similarly priced models such as codex-auto-review do not.
   const promptTokens = promptTokenCount(row.source_id, input, read, cacheWriteTotal);
-  const rule = LONG_CONTEXT_PRICING.get(price.model);
+  const rule = longContextRule(price.model);
   const longContext = rule !== undefined && (row.contextTier != null
     ? row.contextTier > LONG_CONTEXT_THRESHOLDS.indexOf(rule.threshold)
     : promptTokens > rule.threshold);

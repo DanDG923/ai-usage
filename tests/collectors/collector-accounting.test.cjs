@@ -485,3 +485,47 @@ test('Codex inclusive input survives import, tier grouping, dashboard, tasks, cy
     cacheWrite1hUsdPerMillion: 5, cacheReadUsdPerMillion: 0.2, outputUsdPerMillion: 10 });
   assert.equal(store.calculateCost(raw[0]).actualUsd, 0.556);
 });
+
+test('a matching legacy parent-filed fork event is not imported twice', t => {
+  const { store, write } = fixture(t);
+  const record = tokenRecord(5);
+  seedOldEvent(store, record);
+  const child = { type: 'session_meta', timestamp: timestamp(0), payload: { id: 'child' } };
+  write('.codex/sessions/child.jsonl', [child, { ...context[0], timestamp: timestamp(0) }, context[1], record]);
+  assert.equal(importLocalSessions(store).duplicateEvents, 1);
+  assert.equal(store.prepare('SELECT COUNT(*) AS n FROM usage_events').get().n, 1);
+});
+
+test('Codex turn directories apply to the right project and survive incremental import', t => {
+  const { store, write } = fixture(t);
+  const turn = { type: 'turn_context', payload: { model: 'gpt-5.6-sol', cwd: 'C:/second', turn_id: 'two' } };
+  const file = write('.codex/sessions/rollout.jsonl', [...context, tokenRecord(1), turn, tokenRecord(2, 2)]);
+  importLocalSessions(store);
+  fs.appendFileSync(file, JSON.stringify(tokenRecord(3, 3)) + '\n');
+  assert.equal(importLocalSessions(store).events, 1);
+  const projects = store.getCostAnalytics(7).byProject;
+  assert.deepEqual(Object.fromEntries(projects.map(row => [row.project, row.totalTokens])),
+    { [context[0].payload.cwd]: 110, 'C:/second': 220 });
+  assert.equal(store.getTaskPage({ query: 'second' }).rows[0].taskId, 'two');
+  assert.equal(store.exportLedgerCsv(7).csv.split('C:/second').length, 3);
+});
+
+for (const first of ['parent', 'child']) {
+  test('Codex fork keeps distinct same-time usage, skips copied history, first file ' + first, t => {
+    const { store, write } = fixture(t);
+    const meta = id => ({ type: 'session_meta', timestamp: timestamp(0), payload: { id } });
+    const child = tokenRecord(5, 3);
+    child.payload.info.last_token_usage = tokens(2);
+    const records = {
+      parent: [meta('parent'), context[1], tokenRecord(5)],
+      child: [meta('child'), meta('parent'), context[1], tokenRecord(0), child],
+    };
+    for (const name of [first, first === 'child' ? 'parent' : 'child']) {
+      write('.codex/sessions/' + name + '.jsonl', records[name]);
+      importLocalSessions(store);
+    }
+    assert.equal(importLocalSessions(store).events, 0);
+    assert.deepEqual(store.prepare('SELECT session_id, input_tokens FROM usage_events ORDER BY session_id')
+      .all().map(row => [row.session_id, row.input_tokens]), [['child', 200], ['parent', 100]]);
+  });
+}
