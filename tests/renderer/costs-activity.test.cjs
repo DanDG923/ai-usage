@@ -330,3 +330,43 @@ test('the cache saving bars keep their proportion for small totals, and an empty
   assert.match(empty, /class="with-cache"[\s\S]*?--fill:2%/);
   assert.match(text(empty), /Recorded token price coverage — No usage in this period/);
 });
+
+test('Codex inclusive input counts cache writes once in the cache hit rate and ordinary input cell', async () => {
+  const { cacheHitRate } = await server.ssrLoadModule('/src/components/details/cost-math.ts');
+  const snapshot = structuredClone(demoSnapshot);
+  const row = { ...snapshot.costs.byModel[0], sourceId: 'codex', inputTokens: 100000,
+    cachedInputTokens: 50000, cacheWriteInputTokens: 10000, cacheWrite5mInputTokens: 10000 };
+  snapshot.costs.byModel = [row];
+  assert.equal(cacheHitRate(snapshot.costs), 0.5);
+  const table = costsPage(snapshot).match(/<table class="costs-table model-table">[\s\S]*?<\/table>/)[0];
+  assert.ok(text(table).includes(lib.compactNumber(40000) + ' tokens'));
+  snapshot.costs.byModel.push({ ...row, sourceId: 'claude', inputTokens: 40000 });
+  assert.equal(cacheHitRate(snapshot.costs), 0.5);
+});
+
+test('cycle history distinguishes unpriced records and incomplete totals from fully priced costs', () => {
+  const rows = [0, 0.5, 1].map((coverage, index) => ({ ...demoSnapshot.cycles.codex[0],
+    resetsAt: minutesBefore(demoSnapshot.generatedAt, index * 60), coverage, cost: index, tokens: 100 }));
+  const html = text(render(CycleHistory, { cycles: { codex: rows, claude: [], fable: [] }, currency: 'GBP' }));
+  assert.match(html, /Unpriced/);
+  assert.match(html, /≥ £1\.00/);
+  assert.match(html, /£2\.00/);
+  assert.doesNotMatch(html, /≥ £2\.00/);
+});
+
+test('weekly totals and change retain fractions of a cent across days', async t => {
+  const { memoryStore } = require('../helpers/stores.cjs');
+  const store = memoryStore(t, { currency: 'USD' });
+  const { rollups } = await server.ssrLoadModule('/src/components/details/cost-math.ts');
+  const now = new Date('2026-12-12T12:00:00Z');
+  for (let i = 0; i < 15; i++) {
+    store.recordUsageEvent({ eventKey: 'tiny-' + i, sourceId: 'codex', model: 'gpt-6.3-astra',
+      occurredAt: new Date(now.getTime() - i * 86400000).toISOString(), inputTokens: i > 7 ? 250 : 500 });
+  }
+  const costs = store.getCostAnalytics(30, store.getSettings(), now.getTime());
+  const recent = rollups(costs, now);
+  assert.equal(lib.money(recent.week, 'USD'), lib.money(0.028, 'USD'));
+  assert.equal(recent.weekChange, 1);
+  const snapshot = { ...demoSnapshot, costs, generatedAt: now.toISOString() };
+  assert.match(text(costsPage(snapshot)), /\+100% vs previous week/);
+});

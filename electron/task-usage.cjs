@@ -1,7 +1,7 @@
 'use strict';
 
 const { addUsd } = require('./store/shared.cjs');
-const { cachedInputInsideInput } = require('./providers.mjs');
+const { ordinaryInputTokens } = require('./providers.mjs');
 
 /** @typedef {import('./types').IsoTime} IsoTime */
 /** @typedef {'main' | 'subagent' | 'unknown'} AgentKind */
@@ -187,7 +187,7 @@ class TaskUsage {
       model: event.model || 'Unknown', project: event.project || null,
     };
     mergeUsage(row, {
-      inputTokens: cachedInputInsideInput(event.source_id) ? Math.max(0, event.input_tokens - event.cached_input_tokens) : event.input_tokens,
+      inputTokens: ordinaryInputTokens(event.source_id, event.input_tokens, event.cached_input_tokens, event.cache_write_input_tokens),
       cachedInputTokens: event.cached_input_tokens, cacheWriteInputTokens: event.cache_write_input_tokens,
       outputTokens: event.output_tokens, reasoningOutputTokens: event.reasoning_output_tokens,
       totalTokens, usageCount: event.event_count ?? 1, costUsd: cost.actualUsd, coveredTokens: cost.covered ? totalTokens : 0,

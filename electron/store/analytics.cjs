@@ -73,7 +73,7 @@
 
 const { periodStart } = require('../time.cjs');
 const { TaskUsage } = require('../task-usage.cjs');
-const { CLAUDE, CODEX, cachedInputInsideInput, providerById } = require('../providers.mjs');
+const { CLAUDE, CODEX, promptTokenCount, providerById } = require('../providers.mjs');
 const { DAY_MS, iso, round, money, addUsd, dateKey, createLocalPartsLookup, WEEKDAY_INDEX } = require('./shared.cjs');
 const { CONTEXT_TIER_SQL } = require('./pricing.cjs');
 
@@ -225,8 +225,8 @@ const TOKEN_SUMS = `SUM(input_tokens) AS input_tokens, SUM(cached_input_tokens) 
 
 /** @param {Tier} event */
 function tokensOf(event) {
-  return event.input_tokens + event.cache_write_input_tokens + event.output_tokens
-    + (cachedInputInsideInput(event.source_id) ? 0 : event.cached_input_tokens);
+  return promptTokenCount(event.source_id, event.input_tokens, event.cached_input_tokens, event.cache_write_input_tokens)
+    + event.output_tokens;
 }
 
 // Keep integer token counts until the final pricing step. Neither session
@@ -534,6 +534,8 @@ function buildAnalytics(store, days, settings, nowMs) {
     date: row.date,
     codex: toCurrency(row.codexUsd.costUsd),
     claude: toCurrency(row.claudeUsd.costUsd),
+    // Weekly comparisons must sum before rounding to currency precision.
+    unroundedTotal: (row.codexUsd.costUsd + row.claudeUsd.costUsd) * rate,
   }));
   const sessions = [...sessionMap.values()]
     .sort((a, b) => round(b.costUsd - a.costUsd, 8) || b.occurredAt.localeCompare(a.occurredAt)

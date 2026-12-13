@@ -37,6 +37,8 @@ Standard API rates took effect on 11 December 2026 for GPT-6.3 Astra and 17 Nove
 | [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | $8 | $0.40 | $10 | $20 | $40 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | $2 | $0.10 | $2.50 | $5 | $10 |
 
+Codex input already includes cache reads and writes. Both are subtracted to find ordinary input and each is priced once. The CSV retains the original inclusive input count. Claude reports separate categories.
+
 Codex session logs provide one cache-write count without a retention duration. AI Usage estimates those writes using the shorter retention rate, even when a longer rate is in the catalogue.
 
 Earlier OpenAI models have the following built-in rates.
@@ -56,7 +58,7 @@ These are standard API-equivalent estimates, not ChatGPT subscription charges.
 
 - A model is priced by its own catalogue row or a dated snapshot of it (such as `-20251001`); a point release such as a future `claude-fable-5-3` shows as unpriced until it has a row, rather than borrowing its predecessor's price.
 - Unknown or future model names are not assigned a guessed price: their tokens remain visible, price coverage drops, and totals are labelled **At least** until you add the missing row.
-- Existing token records are repriced automatically when the new catalogue loads, and saved custom prices are preserved.
+- Existing token records are repriced automatically when the new catalogue loads, and saved custom prices are preserved. Restoring a backup keeps current built-in prices for rows marked as defaults. Older backups without that marker are treated as user prices.
 
 ### Price coverage
 
@@ -80,7 +82,7 @@ On the next normal collection, each eligible local log is re-read once to backfi
 
 ## Other Details views
 
-The Details screen also groups the ledger **by project**, using the working directory each Codex or Claude session ran in, and shows **reset cycles**: the peak percentage each past allowance window reached and what that window's tokens are worth today.
+The Details screen also groups the ledger **by project**, using the working directory recorded for each Codex turn or Claude message, with the session directory as a fallback, and shows **reset cycles**: the peak percentage each past allowance window reached and what that window's tokens are worth today. A cycle with missing prices shows a lower bound or **Unpriced**.
 
 **Export CSV…** writes the ledger for the last 30, 90, or 365 local calendar days, the same days as the dashboard's analysis period, with the per-record API-equivalent, and **Copy summary** puts a plain-text version of every allowance on the clipboard.
 

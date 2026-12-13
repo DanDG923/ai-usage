@@ -1,6 +1,8 @@
 import { FABLE, PROVIDERS, allowanceHost, visibilitySettingFor } from './providers.mjs';
 import { selectDisplayedWindows } from './quota-selection.mjs';
 
+export { ordinaryInputTokens, promptTokenCount } from './providers.mjs';
+
 export function subscriptionVisible(settings, providerId) {
   return settings?.[visibilitySettingFor(providerId)] !== false;
 }

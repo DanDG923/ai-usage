@@ -1,3 +1,4 @@
+import { promptTokenCount } from '../../../electron/dashboard-decision.mjs';
 import { localDateKey } from '../../lib';
 import type { CostAnalytics } from '../../types';
 
@@ -7,9 +8,7 @@ export function cacheHitRate(costs: CostAnalytics) {
   let prompt = 0;
   for (const row of costs.byModel) {
     cached += row.cachedInputTokens;
-    prompt += row.inputTokens + row.cacheWriteInputTokens;
-    // Codex reports cached input as a subset of input; Claude reports it separately.
-    if (row.sourceId !== 'codex') prompt += row.cachedInputTokens;
+    prompt += promptTokenCount(row.sourceId, row.inputTokens, row.cachedInputTokens, row.cacheWriteInputTokens);
   }
   return prompt > 0 ? cached / prompt : null;
 }
@@ -48,7 +47,7 @@ export type Rollups = {
  * the selected period.
  */
 export function rollups(costs: CostAnalytics, now = new Date()): Rollups {
-  const byDate = new Map(costs.chart.map((point) => [point.date, point.codex + point.claude]));
+  const byDate = new Map(costs.chart.map((point) => [point.date, point.unroundedTotal ?? point.codex + point.claude]));
   const sum = (keys: string[]) => keys.reduce((total, key) => total + (byDate.get(key) || 0), 0);
   const days = recentDayKeys(15, now.getTime());
   const previousWeek = costs.periodDays >= 15 ? sum(days.slice(0, 7)) : 0;

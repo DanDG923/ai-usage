@@ -25,7 +25,7 @@ const {
   DEFAULT_SETTINGS, SETTING_ALIASES, isForecastDate, normalizedSetting, settingValidator, backupSettings,
   storedSettings,
 } = require('./settings.cjs');
-const { priceModelName, priceEffectiveFrom, priceSourceUrl } = require('./pricing.cjs');
+const { BUILT_IN_PRICE_BY_MODEL, priceModelName, priceEffectiveFrom, priceSourceUrl } = require('./pricing.cjs');
 
 // When the last scheduled backup was tried, so a failing one is retried hourly.
 const BACKUP_ATTEMPT_KEY = 'maintenance.backup-attempt';
@@ -421,6 +421,11 @@ function restoreFromExport(store, payload) {
         const sourceUrl = priceSourceUrl(row.source_url) ?? null;
         if (!model || !effectiveFrom
           || values.some((value) => value == null || value < 0 || value > 1_000_000)) throw unreadable();
+        // The current build supplies its own defaults. Importing an older seed
+        // would roll back rates and turn that default into a permanent override.
+        // Preserve unrecognised models and pre-flag backups as user-owned:
+        // matching an old rate alone cannot establish where it came from.
+        if (row.is_seed === 1 && BUILT_IN_PRICE_BY_MODEL.has(model)) continue;
         counts.prices += insertPrice.run(model, ...values, effectiveFrom, sourceUrl).changes;
         store.prepare('UPDATE price_catalog SET is_seed = 0 WHERE model = ? AND is_seed = 1').run(model);
       } catch (error) {

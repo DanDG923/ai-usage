@@ -286,7 +286,7 @@ export type CostAnalytics = {
   requestCount: number;
   byModel: ModelCost[];
   byProject: ProjectCost[];
-  chart: { date: string; codex: number; claude: number }[];
+  chart: { date: string; codex: number; claude: number; unroundedTotal?: number }[];
   sessions: SessionCost[];
   tasks?: TaskCost[];
   /** Seven rows (Sunday first) of 24 hourly API-equivalent values in the display currency. */
@@ -305,6 +305,7 @@ export type CycleRow = {
   lastObservedAt: string;
   current: boolean;
   cost: number;
+  coverage: number;
   tokens: number;
 };
 

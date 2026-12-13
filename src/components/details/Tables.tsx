@@ -1,3 +1,4 @@
+import { ordinaryInputTokens } from '../../../electron/dashboard-decision.mjs';
 import { memo } from 'react';
 import { compactNumber, money, percent, priceCoverage, projectName, shortDate, sourceLabel } from '../../lib';
 import type { CostAnalytics, ModelCost } from '../../types';
@@ -199,11 +200,12 @@ export const ModelTable = memo(function ModelTable({ costs, query }: { costs: Co
                     <ModelCategory
                       row={row}
                       category="input"
-                      tokens={
-                        row.sourceId === 'codex'
-                          ? Math.max(0, row.inputTokens - row.cachedInputTokens)
-                          : row.inputTokens
-                      }
+                      tokens={ordinaryInputTokens(
+                        row.sourceId,
+                        row.inputTokens,
+                        row.cachedInputTokens,
+                        row.cacheWriteInputTokens,
+                      )}
                       currency={costs.currency}
                     />
                   </td>

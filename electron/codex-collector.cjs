@@ -38,7 +38,8 @@ const { errorCode } = require('./caught.cjs');
  * @property {number} eventKeyVersion
  * @property {string | null} [ownId] The file's own session id, once its first session_meta is read.
  * @property {string} [copiedFrom] The parent session a fork's history was copied from.
- * @property {number} [copiedUntil] Token counts stamped up to here are the parent's.
+ * @property {number} [copiedUntil] Fallback cutoff when the log lacks a new task start.
+ * @property {{ parentId: string, parentKey: string, childKey: string }[]} [unresolvedForks] Legacy collisions awaiting source evidence.
  * @property {AgentMetadata} [agent]
  * @property {string | null} [taskId]
  * @property {{ fingerprint: string, eventKey: string } | null} [lastTokenSnapshot]
@@ -51,7 +52,7 @@ const { errorCode } = require('./caught.cjs');
  * A token count as the ledger will record it.
  * @typedef {import('./types').UsageEventInput & {
  *   sessionId: string,
- *   metadata: { source: string, taskId: string | null } & Partial<AgentMetadata>,
+ *   metadata: { source: string, taskId: string | null, rolloutSessionId?: string | null } & Partial<AgentMetadata>,
  * }} CodexUsageEvent
  */
 
@@ -64,6 +65,7 @@ const { errorCode } = require('./caught.cjs');
  * @property {number} rejected
  * @property {string | null} lastRejection
  * @property {number} duplicateEvents
+ * @property {number} unresolvedForkEvents
  * @property {number} reconciledEvents
  * @property {ReturnType<Store['createBackup']> | null} reconciliationBackup The safety copy made before a repair, if one was needed.
  * @property {number} readErrors
@@ -72,7 +74,7 @@ const { errorCode } = require('./caught.cjs');
 
 /**
  * The counts of a scan that has not run, or failed before it returned.
- * @typedef {{ importedFiles: number, events: number, observations: number, readErrors?: undefined, lastReadError?: undefined }} NoSessionImport
+ * @typedef {{ importedFiles: number, events: number, observations: number, readErrors?: undefined, lastReadError?: undefined, unresolvedForkEvents?: undefined }} NoSessionImport
  */
 
 // Read from the manifest so the version reported to Codex cannot drift.
@@ -441,12 +443,27 @@ function* sessionEntries(lines, state, onRejected = /** @type {(message: string)
       // carry no ownId and keep the identity they already recorded.
       if (state.ownId === null && typeof id === 'string' && id.trim()) state.ownId = id;
     }
+    // Copied entries have rewritten timestamps, but their original task
+    // starts survive in the payload. A fresh task can finish inside a second.
+    if (state.copiedUntil != null && entry.type === 'event_msg' && entry.payload?.type === 'task_started') {
+      const start = epochToIso(entry.payload.started_at);
+      const copiedAt = state.copiedUntil - COPIED_HISTORY_MS;
+      const at = Date.parse(entry.timestamp);
+      // A start rounded down to the same second is ambiguous.
+      if (start && Date.parse(start) > copiedAt && Date.parse(start) <= at) delete state.copiedUntil;
+    }
     // `copiedUntil` is unset until a copied session_meta is read, and no time
     // compares as earlier than an unset one, so nothing is skipped before then.
     if (entry.type === 'event_msg' && entry.payload?.type === 'token_count'
       && Date.parse(entry.timestamp) <= /** @type {number} */ (state.copiedUntil)) continue;
     if (entry.type === 'turn_context') {
       state.model = entry.payload?.model || state.model;
+      // A turn can change the working directory for subsequent requests.
+      // Copied history belongs to the parent and cannot move the fork.
+      if (typeof entry.payload?.cwd === 'string' && entry.payload.cwd.trim()
+        && (state.copiedUntil == null || Date.parse(entry.timestamp) > state.copiedUntil)) {
+        state.project = entry.payload.cwd.trim();
+      }
       state.taskId = textId(entry.payload?.root_turn_id)
         || (state.agent?.agentKind === 'main' ? textId(entry.payload?.turn_id) : null);
     }
@@ -481,13 +498,23 @@ function eventKeyFor(state, timestamp) {
 /**
  * @param {Store} store
  * @param {SessionState} state
- * @param {string} eventKey
+ * @param {CodexUsageEvent} event
  */
-function parentFiledKey(store, state, eventKey) {
+function possibleParentFiling(store, state, event) {
+  const { eventKey } = event;
   const prefix = `codex:${state.sessionId}:`;
   if (!state.copiedFrom || !eventKey.startsWith(prefix)) return null;
   const key = `codex:${state.copiedFrom}:${eventKey.slice(prefix.length)}`;
-  return store.prepare('SELECT 1 AS found FROM usage_events WHERE event_key = ?').get(key) ? key : null;
+  // Equal counts and timestamps are not identity. A row read from the
+  // parent's own rollout cannot be the fork's misfiled request.
+  if (!retainedSnapshotExists(store, key, { ...event, sessionId: state.copiedFrom })) return null;
+  const previous = /** @type {{ model: string | null, task: string | null, rollout: string | null } | undefined} */ (
+    store.prepare(`SELECT model, json_extract(metadata_json, '$.taskId') AS task,
+      json_extract(metadata_json, '$.rolloutSessionId') AS rollout FROM usage_events WHERE event_key = ?`).get(key));
+  if (retainedSnapshotExists(store, eventKey, event)) return null;
+  if (!previous || previous.rollout === state.copiedFrom || previous.model !== (event.model || null)
+    || (previous.task && previous.task !== event.metadata.taskId)) return null;
+  return { parentId: state.copiedFrom, parentKey: key, childKey: eventKey };
 }
 
 // Session logs repeat the same rate-limit reading on almost every token
@@ -521,7 +548,7 @@ function codexUsageEvent(entry, state) {
     cacheWriteInputTokens: usage.cache_write_input_tokens,
     cacheWrite5mInputTokens: usage.cache_write_input_tokens, cacheWrite1hInputTokens: 0,
     outputTokens: usage.output_tokens, reasoningOutputTokens: usage.reasoning_output_tokens,
-    metadata: { source: 'codex-session-log', ...state.agent, taskId: state.taskId || null },
+    metadata: { source: 'codex-session-log', ...state.agent, rolloutSessionId: state.ownId, taskId: state.taskId || null },
   };
 }
 
@@ -529,7 +556,7 @@ function codexUsageEvent(entry, state) {
 // Manual/imported/conflicting edits are left alone, as are records whose source
 // file is unavailable. Keep the same guard for the preflight and the DELETE.
 const DUPLICATE_METADATA_FIELDS = /** @type {const} */ (['agentAttributionVersion', 'agentId', 'agentKind', 'parentSessionId',
-  'rootSessionId', 'agentName', 'agentRole', 'taskId']);
+  'rootSessionId', 'agentName', 'agentRole', 'taskId', 'rolloutSessionId']);
 const DUPLICATE_ROW_GUARD = `event_key = ? AND source_id = 'codex'
   AND occurred_at = ? AND session_id IS ? AND model IS ? AND project IS ?
   AND input_tokens = ? AND cached_input_tokens = ? AND cache_write_input_tokens = ?
@@ -634,6 +661,84 @@ function collisionMigration(store, lines, initialState, { checkCollisions, check
   return { blocked, backupNeeded };
 }
 
+// Rare fallback for unmarked legacy rows. Rebuild the ordinal from the
+// file's own header, using the same copied-history filter as the importer.
+/**
+ * @param {ReturnType<typeof listSessionFiles>[number]} file
+ * @param {string} id
+ * @param {string} key
+ */
+function rolloutEvent(file, id, key) {
+  const state = newSessionState(file.fullPath);
+  try {
+    for (const entry of sessionEntries(readCompleteLines(file.fullPath, 0, file.stat.size, { streaming: true }).lines, state)) {
+      if (state.ownId && state.ownId !== id) return null;
+      if (entry.type !== 'event_msg' || entry.payload?.type !== 'token_count' || !entry.payload?.info?.last_token_usage) continue;
+      const event = codexUsageEvent(entry, state);
+      if (state.ownId === id && event.eventKey === key) return event;
+    }
+  } catch (error) {
+    if (!(error instanceof IncrementalReadError)) throw error;
+  }
+  return null;
+}
+
+/** @param {string} fullPath @returns {SessionState} */
+function newSessionState(fullPath) {
+  return { sessionId: path.basename(fullPath, '.jsonl'), model: null, project: null, agentAttributionVersion: 1,
+    accountingVersion: 1, eventKeyVersion: 1, ownId: null };
+}
+
+// Resolve only source-verified collisions. Missing or ambiguous evidence
+// remains in the cursor for a later refresh, without replaying other rows.
+/**
+ * @param {Store} store
+ * @param {ReturnType<typeof listSessionFiles>} files
+ * @param {Map<string, string>} sessionHints
+ * @param {Set<string>} pending
+ */
+function resolveForks(store, files, sessionHints, pending) {
+  let unresolved = 0;
+  let added = 0;
+  if (!pending.size) return { added, unresolved };
+  for (const file of files) {
+    if (!pending.has(file.fullPath)) continue;
+    const cursor = store.getImportedFile(file.fullPath);
+    const state = /** @type {SessionState} */ (cursor?.state);
+    if (!cursor || !state?.ownId || !state.unresolvedForks?.length) continue;
+    /** @type {NonNullable<SessionState['unresolvedForks']>} */
+    const remaining = [];
+    /** @type {CodexUsageEvent[]} */
+    const confirmed = [];
+    for (const pair of state.unresolvedForks) {
+      // A pre-fork cursor can carry the copied parent's ID. Only the
+      // first header and the request itself establish file ownership.
+      const candidates = files.filter(parent => sessionHints.get(parent.fullPath) === pair.parentId);
+      const child = candidates.length && rolloutEvent(file, state.ownId, pair.childKey);
+      if (!child || !candidates.some(parent => {
+        const original = rolloutEvent(parent, pair.parentId, pair.parentKey);
+        return original && original.model === child.model && retainedSnapshotExists(store, pair.parentKey, original);
+      }) || !retainedSnapshotExists(store, pair.parentKey, { ...child, sessionId: pair.parentId })
+        || store.prepare('SELECT 1 FROM usage_events WHERE event_key = ?').get(pair.childKey)) {
+        remaining.push(pair);
+        continue;
+      }
+      confirmed.push(child);
+      if (state.lastTokenSnapshot?.eventKey === pair.parentKey) state.lastTokenSnapshot.eventKey = pair.childKey;
+    }
+    unresolved += remaining.length;
+    if (confirmed.length) {
+      store.transaction(() => {
+        for (const event of confirmed) store.recordUsageEvent(event);
+        state.unresolvedForks = remaining;
+        store.markImportedFile(file.fullPath, cursor.modified_ms, cursor.size_bytes, state);
+      });
+      added += confirmed.length;
+    }
+  }
+  return { added, unresolved };
+}
+
 const normalizedPath = (/** @type {string} */ filePath) => path.resolve(filePath).replaceAll('\\', '/').toLowerCase();
 
 // Archiving a thread in Codex moves its rollout from sessions/ to
@@ -668,7 +773,7 @@ function importLocalSessions(store, days = 120) {
   const home = providerHome('CODEX_HOME', '.codex');
   if (!home) {
     return { importedFiles: 0, events: 0, observations: 0, rejected: 0, lastRejection: null,
-      duplicateEvents: 0, reconciledEvents: 0, reconciliationBackup: null, readErrors: 0, lastReadError: null };
+      duplicateEvents: 0, unresolvedForkEvents: 0, reconciledEvents: 0, reconciliationBackup: null, readErrors: 0, lastReadError: null };
   }
   // Live threads, and threads archived in Codex, which keep their rollout.
   const roots = [path.join(home, 'sessions'), path.join(home, 'archived_sessions')];
@@ -679,6 +784,10 @@ function importLocalSessions(store, days = 120) {
   // Build one scan-local cursor index. Looking up a moved file by suffix
   // in SQLite for every new rollout made initial imports quadratic.
   const current = new Map();
+  /** @type {Map<string, string>} */
+  const sessionHints = new Map();
+  /** @type {Set<string>} */
+  const pending = new Set();
   /** @type {Map<string, string[]>} */
   const byName = new Map();
   const legacyRows = [];
@@ -694,6 +803,8 @@ function importLocalSessions(store, days = 120) {
     let state;
     try { state = JSON.parse(row.state_json || '{}'); } catch { /* repair a legacy cursor */ }
     if (state?.accountingVersion === 1 && state.agentAttributionVersion === 1 && state.eventKeyVersion === 1) {
+      sessionHints.set(row.file_path, state.ownId || state.sessionId);
+      if (state.unresolvedForks?.length) pending.add(row.file_path);
       current.set(row.file_path, { modified_ms: row.modified_ms, size_bytes: row.size_bytes });
     } else legacyRows.push(row);
   }
@@ -739,6 +850,9 @@ function importLocalSessions(store, days = 120) {
           store.markImportedFile(fullPath, stat.mtimeMs, stat.size, /** @type {NonNullable<typeof previous>} */ (previous).state);
           store.forgetImportedFile(movedFrom);
         });
+        const owner = sessionHints.get(movedFrom);
+        if (owner) sessionHints.set(fullPath, owner);
+        if (pending.delete(movedFrom)) pending.add(fullPath);
       }
       continue;
     }
@@ -749,7 +863,7 @@ function importLocalSessions(store, days = 120) {
     /** @type {SessionState} */
     const state = resumable
       ? { .../** @type {NonNullable<typeof previous>} */ (previous).state }
-      : { sessionId: path.basename(fullPath, '.jsonl'), model: null, project: null, agentAttributionVersion: 1, accountingVersion: 1, eventKeyVersion: 1, ownId: null };
+      : newSessionState(fullPath);
     let chunk;
     try {
       chunk = readCompleteLines(fullPath, startOffset, stat.size, { streaming: true });
@@ -796,24 +910,28 @@ function importLocalSessions(store, days = 120) {
             const event = codexUsageEvent(entry, state);
             const fingerprint = usageFingerprint(entry.payload.info, state.sessionId, state.model, entry.timestamp);
             const previousSnapshot = state.lastTokenSnapshot;
+            const pendingParent = previousSnapshot && state.unresolvedForks?.find(pair => pair.parentKey === previousSnapshot.eventKey);
             const duplicate = fingerprint && fingerprint === previousSnapshot?.fingerprint
-              && retainedSnapshotExists(store, previousSnapshot.eventKey, event);
-            const parentKey = !migration.blocked.has(event.eventKey) && !duplicate ? parentFiledKey(store, state, event.eventKey) : null;
+              && retainedSnapshotExists(store, previousSnapshot.eventKey,
+                pendingParent ? { ...event, sessionId: pendingParent.parentId } : event);
+            const possibleFiling = !migration.blocked.has(event.eventKey) && !duplicate ? possibleParentFiling(store, state, event) : null;
             if (migration.blocked.has(event.eventKey)) {
               state.lastTokenSnapshot = null;
               rejected += 1;
               lastRejection = 'A same-time Codex record conflicts with its source log; its counts were preserved.';
             } else if (duplicate) {
               duplicateEvents += 1;
-              if (reconciliationBackup && event.eventKey !== previousSnapshot.eventKey) {
+              if (!pendingParent && reconciliationBackup && event.eventKey !== previousSnapshot.eventKey) {
                 // The count of rows changed is a plain number: the store does
                 // not ask SQLite for big integers.
                 reconciledEvents += /** @type {number} */ (store.prepare(`DELETE FROM usage_events WHERE ${DUPLICATE_ROW_GUARD}`)
                   .run(...duplicateRowParameters(event)).changes);
               }
-            } else if (parentKey) {
-              duplicateEvents += 1;
-              state.lastTokenSnapshot = fingerprint ? { fingerprint, eventKey: parentKey } : null;
+            } else if (possibleFiling) {
+              // Defer until all logs have been seen, independent of scan order.
+              // Keep only the keys, never the transcript, in the import cursor.
+              (state.unresolvedForks ??= []).push(possibleFiling);
+              state.lastTokenSnapshot = fingerprint ? { fingerprint, eventKey: possibleFiling.parentKey } : null;
             } else {
               // One malformed event must not stop the file; see the Claude importer.
               try {
@@ -853,6 +971,9 @@ function importLocalSessions(store, days = 120) {
         store.markImportedFile(fullPath, stat.mtimeMs, startOffset + chunk.consumedBytes, state);
         if (movedFrom) store.forgetImportedFile(movedFrom);
       });
+      sessionHints.set(fullPath, state.ownId || state.sessionId);
+      if (state.unresolvedForks?.length) pending.add(fullPath);
+      else pending.delete(fullPath);
       importedFiles += 1;
     } catch (error) {
       if (!(error instanceof IncrementalReadError)) throw error;
@@ -863,7 +984,10 @@ function importLocalSessions(store, days = 120) {
       lastReadError = error.code || error.message;
     }
   }
-  return { importedFiles, events, observations, rejected, lastRejection, duplicateEvents, reconciledEvents, reconciliationBackup, readErrors, lastReadError };
+  const resolved = resolveForks(store, files, sessionHints, pending);
+  events += resolved.added;
+  const unresolvedForkEvents = resolved.unresolved;
+  return { importedFiles, events, observations, rejected, lastRejection, duplicateEvents, unresolvedForkEvents, reconciledEvents, reconciliationBackup, readErrors, lastReadError };
 }
 
 // Whether Codex has an allowance reading whose window is still running, from
@@ -908,6 +1032,10 @@ async function refreshCodex(store, {
     localWarning = `Codex local session scan failed: ${message}`;
     localScanFailed = true;
   }
+  const unresolved = local.unresolvedForkEvents || 0;
+  const forkDetail = unresolved
+    ? ' ' + unresolved + ' unresolved fork record' + (unresolved === 1 ? '' : 's')
+      + ' may already be counted under a parent. Existing totals were preserved.' : '';
   if (!binary) {
     // As below for a failing app server: session logs can keep supplying
     // readings without an executable to start, and the status follows whether
@@ -916,7 +1044,7 @@ async function refreshCodex(store, {
     const detail = localWarning
       ? `Codex executable was not found. ${localWarning}`
       : 'Codex executable was not found.';
-    store.setSourceStatus(CODEX.id, status, detail, { ...local, localWarning });
+    store.setSourceStatus(CODEX.id, status, detail + forkDetail, { ...local, localWarning });
     return { binary: null, appServer: null, local, localWarning };
   }
 
@@ -937,7 +1065,7 @@ async function refreshCodex(store, {
         ? '; the last recorded reading is still active but was not replaced.'
         : ', and no earlier reading is still active, so the Codex allowance is unknown.';
       store.setSourceStatus(CODEX.id, active ? 'stale' : 'unavailable',
-        `${cause}${standing}${localWarning ? ' Local session records could not be scanned.' : ''}`, {
+        `${cause}${standing}${localWarning ? ' Local session records could not be scanned.' : ''}${forkDetail}`, {
           binary,
           appServer,
           local,
@@ -959,7 +1087,7 @@ async function refreshCodex(store, {
     if (appServer.rejected) {
       detail += ` ${appServer.rejected} allowance window${appServer.rejected === 1 ? '' : 's'} in the reading ${appServer.rejected === 1 ? 'was' : 'were'} rejected and left unchanged (${withoutFullStop(appServer.lastRejection)}).`;
     }
-    store.setSourceStatus(CODEX.id, 'connected', detail, {
+    store.setSourceStatus(CODEX.id, 'connected', detail + forkDetail, {
       binary,
       appServer,
       local,
@@ -975,7 +1103,7 @@ async function refreshCodex(store, {
     // notification each time. A run in which the local scan failed as well
     // observed nothing.
     const status = !localScanFailed && hasActiveReading(store) ? 'observing' : 'error';
-    store.setSourceStatus(CODEX.id, status, `App server unavailable; ${localDetail} ${message}`, {
+    store.setSourceStatus(CODEX.id, status, `App server unavailable; ${localDetail} ${message}${forkDetail}`, {
       binary,
       local,
       localWarning,

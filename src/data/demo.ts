@@ -215,6 +215,7 @@ function cycles(resetDays: number, peaks: number[], costs: number[]): CycleRow[]
       lastObservedAt: new Date(Math.min(now, resetsAt)).toISOString(),
       current: index === 0,
       cost: costs[index],
+      coverage: 1,
       tokens: Math.round(costs[index] * 120_000),
     };
   });

@@ -210,7 +210,7 @@ test('Astra catalogue seeding prices existing usage and preserves custom rates',
 test('Astra prices cached input, cache writes, and output at the exact long-context boundary', () => withStore((store) => {
   for (const model of ['gpt-6-astra', 'gpt-6-astra-20260904']) {
     const row = {
-      source_id: 'codex', model, input_tokens: 172_000, cached_input_tokens: 100_000,
+      source_id: 'codex', model, input_tokens: 272_000, cached_input_tokens: 100_000,
       cache_write_input_tokens: 100_000, cache_write_5m_input_tokens: 50_000,
       cache_write_1h_input_tokens: 50_000, output_tokens: 1_000,
     };
@@ -218,7 +218,7 @@ test('Astra prices cached input, cache writes, and output at the exact long-cont
     assert.equal(standard.covered, true);
     assert.equal(standard.longContext, false);
     assert.equal(standard.actualUsd, 2.12);
-    const long = store.calculateCost({ ...row, input_tokens: 172_001 });
+    const long = store.calculateCost({ ...row, input_tokens: 272_001 });
     assert.equal(long.longContext, true);
     assert.equal(long.actualUsd, 4.21502);
   }
@@ -238,7 +238,7 @@ for (const [model, standardUsd, longUsd, effectiveFrom, inputUsd] of [
   test(`${model} prices every token category at the long-context boundary`, () => withStore((store) => {
     for (const name of [model, `${model}-${effectiveFrom.replaceAll('-', '')}`, `${model}-${effectiveFrom}`]) {
       const row = {
-        source_id: 'codex', model: name, input_tokens: 172_000, cached_input_tokens: 100_000,
+        source_id: 'codex', model: name, input_tokens: 272_000, cached_input_tokens: 100_000,
         cache_write_input_tokens: 100_000, cache_write_5m_input_tokens: 75_000,
         cache_write_1h_input_tokens: 25_000, output_tokens: 1_000,
       };
@@ -246,7 +246,7 @@ for (const [model, standardUsd, longUsd, effectiveFrom, inputUsd] of [
       assert.equal(standard.covered, true);
       assert.equal(standard.longContext, false);
       assert.ok(Math.abs(standard.actualUsd - standardUsd) < 1e-12);
-      const long = store.calculateCost({ ...row, input_tokens: 172_001 });
+      const long = store.calculateCost({ ...row, input_tokens: 272_001 });
       assert.equal(long.longContext, true);
       assert.ok(Math.abs(long.actualUsd - longUsd) < 1e-12);
     }
@@ -1064,8 +1064,8 @@ test('calculateCost produces bit-identical totals and breakdown across standard 
   for (const row of cases) {
     const price = store.resolvePrice(row.model);
     const cachedInside = row.source_id === 'codex';
-    const regularInput = cachedInside ? Math.max(0, row.input_tokens - row.cached_input_tokens) : row.input_tokens;
-    const promptTokens = cachedInside ? row.input_tokens + row.cache_write_input_tokens : row.input_tokens + row.cache_write_input_tokens + row.cached_input_tokens;
+    const regularInput = cachedInside ? Math.max(0, row.input_tokens - row.cached_input_tokens - row.cache_write_input_tokens) : row.input_tokens;
+    const promptTokens = cachedInside ? row.input_tokens : row.input_tokens + row.cache_write_input_tokens + row.cached_input_tokens;
     const longContext = row.model === 'gpt-6-astra' && promptTokens > 272_000;
     const inMult = longContext ? 2 : 1;
     const outMult = longContext ? 1.5 : 1;

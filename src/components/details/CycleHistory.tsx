@@ -1,5 +1,6 @@
 import { cycleEndedEarly } from '../../cycle-match';
-import { compactNumber, dayDate, money, percent, sourceLabel } from '../../lib';
+import { EquivalentValue } from './Tables';
+import { compactNumber, dayDate, percent, sourceLabel } from '../../lib';
 import type { CycleRow, Snapshot } from '../../types';
 
 type CycleKey = keyof Snapshot['cycles'];
@@ -113,7 +114,9 @@ export function CycleHistory({ cycles, currency }: { cycles: Snapshot['cycles'];
                         <td className="num cycle-peak">{percent(row.peakUsedPercent)}</td>
                         <td className="num">{row.readings}</td>
                         <td className="num">{compactNumber(row.tokens)}</td>
-                        <td className="num">{money(row.cost, currency)}</td>
+                        <td className="num">
+                          <EquivalentValue cost={row.cost} currency={currency} coverage={row.coverage} />
+                        </td>
                       </tr>
                     ))}
                   </tbody>

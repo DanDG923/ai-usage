@@ -569,3 +569,34 @@ test('cycles and dashboard round a half-cent identically', t => {
   assert.equal(costs(store).actual, 2.14);
   assert.equal(cycles(store, NOW, store.getSettings(), 'codex', 'codex:weekly')[0].cost, 2.14);
 });
+
+test('dated overrides retain the catalogue family tier and use the exact saved rates', t => {
+  const store = fixture(t);
+  for (const model of ['gpt-6.3-astra-20261211', 'gpt-6.3-astra-2026-12-11', 'gpt-6.3-astra-2']) {
+    store.updatePrice({ model, inputUsdPerMillion: 3, cacheWriteUsdPerMillion: 4,
+      cacheWrite1hUsdPerMillion: 5, cacheReadUsdPerMillion: 0.2, outputUsdPerMillion: 10 });
+    const row = { model, source_id: 'codex', input_tokens: 300000, output_tokens: 1000 };
+    const dated = !model.endsWith('-2');
+    assert.equal(store.calculateCost(row).actualUsd, dated ? 1.815 : 0.91);
+    store.recordUsageEvent({ eventKey: model, sourceId: 'codex', occurredAt: new Date(NOW).toISOString(),
+      model, inputTokens: row.input_tokens, outputTokens: row.output_tokens });
+  }
+  assert.equal(costs(store).actual, 4.54);
+});
+
+test('cycles carry price coverage through cache reuse and repricing', t => {
+  const store = fixture(t);
+  reading(store);
+  store.recordUsageEvent({ eventKey: 'unknown', sourceId: 'claude', model: 'claude-fable-future',
+    occurredAt: new Date(NOW - 2000).toISOString(), inputTokens: 100000 });
+  assert.equal(cycles(store)[0].coverage, 0);
+  event(store, 'known', NOW - 1000);
+  assert.equal(cycles(store)[0].coverage, 0.5);
+  assert.equal(cycles(store)[0].cost, 1);
+  reading(store, { at: NOW, used: 50 });
+  assert.equal(cycles(store)[0].coverage, 0.5);
+  store.updatePrice({ model: 'claude-fable-future', inputUsdPerMillion: 10, cacheWriteUsdPerMillion: 0,
+    cacheWrite1hUsdPerMillion: 0, cacheReadUsdPerMillion: 0, outputUsdPerMillion: 0 });
+  assert.equal(cycles(store)[0].coverage, 1);
+  assert.equal(cycles(store)[0].cost, 2);
+});
