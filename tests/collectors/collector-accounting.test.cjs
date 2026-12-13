@@ -8,7 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { UsageStore } = require('../../electron/store.cjs');
-const { importLocalSessions } = require('../../electron/codex-collector.cjs');
+const { importLocalSessions, refreshCodex } = require('../../electron/codex-collector.cjs');
 const { importClaudeTranscripts, importClaudeInbox } = require('../../electron/claude-collector.cjs');
 const { createFableUsageTracker } = require('../../electron/fable-tracker.cjs');
 
@@ -486,14 +486,20 @@ test('Codex inclusive input survives import, tier grouping, dashboard, tasks, cy
   assert.equal(store.calculateCost(raw[0]).actualUsd, 0.556);
 });
 
-test('a matching legacy parent-filed fork event is not imported twice', t => {
+test('a possible legacy parent-filed fork event stays intact and visible as unresolved', async t => {
   const { store, write } = fixture(t);
   const record = tokenRecord(5);
   seedOldEvent(store, record);
   const child = { type: 'session_meta', timestamp: timestamp(0), payload: { id: 'child' } };
   write('.codex/sessions/child.jsonl', [child, { ...context[0], timestamp: timestamp(0) }, context[1], record]);
-  assert.equal(importLocalSessions(store).duplicateEvents, 1);
-  assert.equal(store.prepare('SELECT COUNT(*) AS n FROM usage_events').get().n, 1);
+  const before = store.prepare('SELECT * FROM usage_events').all();
+  const result = importLocalSessions(store);
+  assert.deepEqual(store.prepare('SELECT * FROM usage_events').all(), before);
+  assert.equal(result.duplicateEvents, 0);
+  assert.equal(result.unresolvedForkEvents, 1);
+  await refreshCodex(store, { findBinary: () => null });
+  assert.match(store.prepare("SELECT status_detail FROM sources WHERE id = 'codex'").get().status_detail,
+    /1 unresolved fork record/);
 });
 
 test('Codex turn directories apply to the right project and survive incremental import', t => {
@@ -529,3 +535,100 @@ for (const first of ['parent', 'child']) {
       .all().map(row => [row.session_id, row.input_tokens]), [['child', 200], ['parent', 100]]);
   });
 }
+
+for (const first of ['parent', 'child']) {
+  test('equal sparse counts in two rollouts are independent, first file ' + first, t => {
+    const { store, write } = fixture(t);
+    const meta = id => ({ type: 'session_meta', timestamp: timestamp(0), payload: { id } });
+    const record = tokenRecord(5);
+    delete record.payload.info.total_token_usage;
+    const records = {
+      parent: [meta('parent'), context[1], record, record],
+      child: [meta('child'), meta('parent'), context[1], tokenRecord(0), record, record],
+    };
+    for (const name of [first, first === 'child' ? 'parent' : 'child']) {
+      write('.codex/sessions/' + name + '.jsonl', records[name]);
+      importLocalSessions(store);
+    }
+    assert.equal(importLocalSessions(store).events, 0);
+    assert.deepEqual(store.prepare('SELECT session_id, input_tokens FROM usage_events ORDER BY event_key')
+      .all().map(row => [row.session_id, row.input_tokens]),
+    [['child', 100], ['child', 100], ['parent', 100], ['parent', 100]]);
+  });
+}
+
+test('a pre-upgrade parent log confirms ownership even when the matching row lacks provenance', t => {
+  const { store, write } = fixture(t);
+  const record = tokenRecord(5);
+  const file = write('.codex/sessions/parent.jsonl', [...context, record, tokenRecord(7, 2)]);
+  importLocalSessions(store);
+  // A cursor created before the fork fix has sessionId but no ownId.
+  const cursor = store.getImportedFile(file);
+  delete cursor.state.ownId;
+  store.markImportedFile(file, cursor.modified_ms, cursor.size_bytes, cursor.state);
+  seedOldEvent(store, record);
+  const child = { type: 'session_meta', timestamp: timestamp(0), payload: { id: 'child' } };
+  write('.codex/sessions/child.jsonl', [child, { ...context[0], timestamp: timestamp(0) }, context[1], record]);
+  assert.equal(importLocalSessions(store).events, 1);
+  assert.equal(codexRows(store), 3);
+});
+
+test('a fresh turn started inside the fork copy window keeps its usage and directory', t => {
+  const { store, write } = fixture(t);
+  const copy = Math.floor(now / 1000) * 1000 + 900;
+  const at = ms => new Date(copy + ms).toISOString();
+  const meta = id => ({ type: 'session_meta', timestamp: at(0), payload: { id } });
+  const file = write('.codex/sessions/fast.jsonl', [meta('child'), meta('parent'),
+    { type: 'event_msg', timestamp: at(10), payload: { type: 'task_started', started_at: Math.floor(copy / 1000) } },
+    { ...context[1], timestamp: at(20) }, { ...tokenRecord(0), timestamp: at(30) }]);
+  assert.equal(importLocalSessions(store).events, 0);
+  const turn = [
+    { type: 'event_msg', timestamp: at(250), payload: { type: 'task_started', started_at: Math.floor((copy + 250) / 1000) } },
+    { type: 'turn_context', timestamp: at(260), payload: { model: 'gpt-5.6-sol', cwd: 'C:/fork', turn_id: 'new' } },
+    { ...tokenRecord(0), timestamp: at(500) },
+  ];
+  fs.appendFileSync(file, turn.map(JSON.stringify).join('\n') + '\n');
+  assert.equal(importLocalSessions(store).events, 1);
+  assert.deepEqual(store.prepare('SELECT session_id, project FROM usage_events').all()
+    .map(row => [row.session_id, row.project]), [['child', 'C:/fork']]);
+});
+
+test('a delayed parent resolves an unmarked row without importing repeat snapshots or changing unrelated rows', t => {
+  const { store, write, root } = fixture(t);
+  const record = tokenRecord(5);
+  seedOldEvent(store, record);
+  const child = { type: 'session_meta', timestamp: timestamp(0), payload: { id: 'child' } };
+  const file = write('.codex/sessions/child.jsonl', [child, { ...context[0], timestamp: timestamp(0) },
+    context[1], record, tokenRecord(6), tokenRecord(7, 2)]);
+  const result = importLocalSessions(store);
+  assert.equal(result.unresolvedForkEvents, 1);
+  assert.equal(result.duplicateEvents, 1);
+  assert.equal(codexRows(store), 2);
+  const other = store.prepare("SELECT * FROM usage_events WHERE session_id = 'child'").get();
+  const archive = path.join(root, '.codex', 'archived_sessions');
+  fs.mkdirSync(archive);
+  fs.renameSync(file, path.join(archive, 'child.jsonl'));
+  assert.equal(importLocalSessions(store).unresolvedForkEvents, 1);
+  write('.codex/sessions/parent.jsonl', [...context, record]);
+  assert.equal(importLocalSessions(store).unresolvedForkEvents, 0);
+  assert.equal(codexRows(store), 3);
+  assert.deepEqual(store.prepare('SELECT * FROM usage_events WHERE event_key = ?').get(other.event_key), other);
+  assert.equal(importLocalSessions(store).events, 0);
+});
+
+test('a legacy cursor that took its parent ID from copied history cannot confirm a second request', t => {
+  const { store, write } = fixture(t);
+  const meta = id => ({ type: 'session_meta', timestamp: timestamp(0), payload: { id } });
+  const record = tokenRecord(5);
+  const records = [meta('child'), meta('session-a'), context[1], record];
+  const original = write('.codex/sessions/original.jsonl', records);
+  const stat = fs.statSync(original);
+  store.markImportedFile(original, stat.mtimeMs, stat.size, {
+    sessionId: 'session-a', agentAttributionVersion: 1, accountingVersion: 1, eventKeyVersion: 1,
+  });
+  seedOldEvent(store, record);
+  write('.codex/sessions/rescan.jsonl', records);
+  const result = importLocalSessions(store);
+  assert.equal(result.unresolvedForkEvents, 1);
+  assert.equal(codexRows(store), 1);
+});

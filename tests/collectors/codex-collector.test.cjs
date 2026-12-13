@@ -337,7 +337,7 @@ test('CODEX_HOME relocates the session scan and a relative override is ignored',
     delete process.env.USERPROFILE;
     assert.deepEqual(importLocalSessions(store), {
       importedFiles: 0, events: 0, observations: 0, rejected: 0, lastRejection: null,
-      duplicateEvents: 0, reconciledEvents: 0, reconciliationBackup: null, readErrors: 0, lastReadError: null,
+      duplicateEvents: 0, unresolvedForkEvents: 0, reconciledEvents: 0, reconciliationBackup: null, readErrors: 0, lastReadError: null,
     });
   } finally {
     store.close();

@@ -173,3 +173,20 @@ test('SQLite and JSON restore keep current defaults eligible for updates and pre
   assert.equal(legacy.resolvePrice(old.model).output_usd_per_million, 20);
   assert.equal(legacy.resolvePrice(old.model).is_seed, 0);
 });
+
+test('pre-ownership Sonnet catalogue rows retain their rates including the one-hour column', t => {
+  // The v1.0.11 table already had one-hour pricing. v1.0.35 introduced
+  // is_seed with default zero for every existing row.
+  for (const oldRates of [false, true]) {
+    const store = fixture(t);
+    store.db.exec('ALTER TABLE price_catalog DROP COLUMN is_seed');
+    if (oldRates) store.db.exec(`UPDATE price_catalog SET input_usd_per_million = 3,
+      cache_write_usd_per_million = 3.75, cache_write_1h_usd_per_million = 0,
+      cache_read_usd_per_million = 0.3, output_usd_per_million = 15 WHERE model = 'claude-sonnet-5'`);
+    const row = store.prepare("SELECT * FROM price_catalog WHERE model = 'claude-sonnet-5'").get();
+    store.close();
+    const reopened = new UsageStore(store.databasePath, store.backupDirectory);
+    t.after(() => reopened.close());
+    assert.deepEqual({ ...reopened.resolvePrice(row.model) }, { ...row, is_seed: 0 });
+  }
+});
