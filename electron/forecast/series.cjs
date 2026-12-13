@@ -11,8 +11,6 @@ const { HEAVY_BASELINE_MARGIN } = require('./tuning.cjs');
 
 /** @typedef {import('../types').Schedule} Schedule */
 /** @typedef {import('../types').Point} Point */
-/** @typedef {import('./samples.cjs').LearningSample} LearningSample */
-/** @typedef {import('./rates.cjs').ForecastRates} ForecastRates */
 /** @typedef {import('./windows.cjs').WindowView} WindowView */
 /** @typedef {import('./learn.cjs').LearnedModel} LearnedModel */
 
@@ -29,6 +27,7 @@ const { HEAVY_BASELINE_MARGIN } = require('./tuning.cjs');
  * @property {number} estimatedCurrent What is expected to be left now, after use since the latest figure.
  * @property {number} expectedRemaining What is expected to be left at the reset.
  * @property {number} heavyRemaining What a heavier week would leave at the reset.
+ * @property {boolean} paceLimited Whether a one-off burst would otherwise have raised the expected pace.
  */
 
 // On the casts to number in this file: a time, window length or rate that may
@@ -74,10 +73,10 @@ function heavyOverageShare(fromMs, toMs, originMs) {
  * @param {number} startMs
  * @param {number} endMs
  * @param {Schedule} schedule
- * @param {LearningSample[]} samples
- * @param {ForecastRates} rates
+ * @param {LearnedModel} model
+ * @param {{ active: number, offSchedule: number }} repeatHours Hours of a repeat still to project, shared with catch-up.
  */
-function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, samples, rates, originMs = startMs) {
+function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, { samples, rates, limits }, repeatHours, originMs = startMs) {
   // Reject unsupported work before allocation. Never turn a distant reset into
   // a shorter, apparently valid forecast (including an already empty allowance).
   const points = Math.ceil(Math.max(0, endMs - startMs) / HOUR_MS) + 1;
@@ -89,12 +88,15 @@ function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, sample
   const hasOffScheduleSamples = samples.some((sample) => sample.phase === 'off-schedule');
   let expectedRemaining = expectedStart;
   let heavyRemaining = heavyStart;
+  let paceLimited = false;
   let cursor = startMs;
   while (cursor < endMs) {
     const next = Math.min(endMs, nextLocalHour(cursor));
     const midpoint = new Date((cursor + next) / 2);
     const phase = isActiveHour(midpoint, schedule) ? 'active' : 'off-schedule';
-    const phaseRates = phase === 'active' ? rates.active : rates.offSchedule;
+    const key = phase === 'active' ? 'active' : 'offSchedule';
+    const phaseRates = rates[key];
+    const limit = limits[key];
     const hasPhaseEvidence = phase === 'active'
       || hasOffScheduleSamples
       || (Number.isFinite(phaseRates.sustainable) && /** @type {number} */ (phaseRates.sustainable) > 0);
@@ -105,11 +107,13 @@ function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, sample
       // Conditional rates describe pace while in use; the window anchor keeps
       // the projection tied to how much of the allowance is really being spent
       // per scheduled hour, so bursts are not extrapolated across every hour.
-      const expectedRate = Number.isFinite(phaseRates.sustainable)
+      const blended = Number.isFinite(phaseRates.sustainable)
         ? /** @type {number} */ (phaseRates.sustainable)
         : phaseRates.anchor
           ? phaseRates.anchor.rate * phaseRates.anchor.weight + conditional * (1 - phaseRates.anchor.weight)
           : conditional;
+      const expectedRate = limit ? Math.min(blended, limit.rate) : blended;
+      if (expectedRate < blended) paceLimited = true;
       expectedRemaining -= expectedRate * duration;
       // A few busy days are weak evidence for repeating that pace all week.
       // Start with the usual heavier-use margin and gradually trust the
@@ -117,8 +121,16 @@ function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, sample
       const heavyBaseline = expectedRate * HEAVY_BASELINE_MARGIN;
       const heavyRate = heavyBaseline
         + Math.max(0, phaseRates.heavy - heavyBaseline) * phaseRates.heavyWeight;
-      heavyRemaining -= expectedRate * duration
+      const heavyUse = expectedRate * duration
         + Math.max(0, heavyRate - expectedRate) * duration * heavyOverageShare(cursor, next, originMs);
+      // Keep one more busy day possible. Take the larger of that and the
+      // existing heavier pace so the same busy hours are never added twice.
+      heavyRemaining -= heavyUse;
+      if (limit && repeatHours[key] > 0) {
+        const repeat = Math.min(duration, repeatHours[key]);
+        repeatHours[key] -= repeat;
+        heavyRemaining -= Math.max(0, limit.repeatRate - heavyUse / duration) * repeat;
+      }
     }
     // The displayed value is clamped; the projected value keeps how far past
     // zero the hour ran so the run-out instant can be placed inside the hour.
@@ -126,7 +138,7 @@ function buildSeries(expectedStart, heavyStart, startMs, endMs, schedule, sample
     heavy.push({ at: next, remaining: clamp(heavyRemaining, 0, 100), projected: heavyRemaining });
     cursor = next;
   }
-  return { expected, heavy };
+  return { expected, heavy, paceLimited };
 }
 
 // The instant a projected series first touches zero, interpolated inside the
@@ -156,17 +168,21 @@ function exhaustionTime(series) {
  * @param {LearnedModel} model
  * @returns {Projection | null}
  */
-function projectToReset({ remaining, evidenceMs, nowMs, resetMs }, schedule, { samples, rates }) {
-  const catchUp = buildSeries(remaining, remaining, evidenceMs, nowMs, schedule, samples, rates);
+function projectToReset({ remaining, evidenceMs, nowMs, resetMs }, schedule, model) {
+  // The learned model can be cached. Each projection owns a fresh budget.
+  const { limits } = model;
+  const repeatHours = { active: limits.active?.repeatHours ?? 0, offSchedule: limits.offSchedule?.repeatHours ?? 0 };
+  const catchUp = buildSeries(remaining, remaining, evidenceMs, nowMs, schedule, model, repeatHours);
   if (!catchUp) return null;
   const estimatedCurrent = catchUp.expected.at(-1)?.remaining ?? remaining;
   const heavyCurrent = catchUp.heavy.at(-1)?.remaining ?? remaining;
-  const future = buildSeries(estimatedCurrent, heavyCurrent, nowMs, resetMs, schedule, samples, rates, evidenceMs);
+  const future = buildSeries(estimatedCurrent, heavyCurrent, nowMs, resetMs, schedule, model, repeatHours, evidenceMs);
   if (!future) return null;
   return {
     expected: future.expected,
     heavy: future.heavy,
     estimatedCurrent,
+    paceLimited: catchUp.paceLimited || future.paceLimited,
     expectedRemaining: future.expected.at(-1)?.remaining ?? estimatedCurrent,
     heavyRemaining: future.heavy.at(-1)?.remaining ?? heavyCurrent,
   };

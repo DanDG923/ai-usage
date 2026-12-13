@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.72 — 13 December 2026
+
+- Keep a single intensive session from setting the pace for the rest of the week. After three earlier days of measured use, the expected forecast compares a burst with your usual pattern. All usage still counts against your balance. A second busy day can raise the forecast.
+- Show when a burst affects the forecast on the allowance card. The heavier scenario allows for another busy day and eases back as quieter readings arrive. Five-hour limits keep their existing short-term warnings.
+- Count Codex cache reads and writes once in token and API-equivalent cost reports. Improve project attribution when a turn changes directory and avoid counting copied history twice in forked sessions.
+- Preserve custom prices across startup and restore, and apply long-context pricing to dated models. Mark incomplete cost estimates for past allowance cycles and round weekly costs after adding the daily totals.
+
 ## 1.0.71
 
 - Speed up dashboard refreshes by reusing daily usage summaries and completed allowance cycle costs. Load token history only when there are suitable readings for an estimate.

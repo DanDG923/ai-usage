@@ -19,9 +19,9 @@ function fixture({ heavy = 30, current = true } = {}) {
   return { observations, options: { now: observations.at(-1).observedAt, schedule } };
 }
 // The existing forecast accepts generic official-prefixed provenance. This
-// heuristic requires an explicitly supported source. Using an unrecognized
-// official prefix preserves ordinary cycle grouping while suppressing only the
-// new adjustment; all sample weights change by the same constant.
+// reset detector and the pace limits require supported observations. The
+// unrecognised prefix keeps the underlying cycle grouping and sample weights
+// the same while suppressing both automatic adjustments.
 const unqualified = (rows) => rows.map((entry) => ({ ...entry, provenance: 'official-unrecognized' }));
 const close = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual} vs ${expected}`);
 
@@ -98,21 +98,26 @@ test('explicitly ignored dates take precedence and never become automatic reset 
     'an ignored baseline day cannot supply the third independent day');
 });
 
-test('a heavy day without a reset retains its ordinary forecast influence', () => {
+test('a heavy day without a reset limits the future pace without claiming a replenishment', () => {
   const { observations } = fixture();
   const prior = observations.slice(0, 5);
   const options = { now: prior.at(-1).observedAt, schedule };
   const ordinary = forecastQuota(prior, options);
   assert.equal(ordinary.resetAdjustment, undefined);
-  close(ordinary.expectedRemaining, forecastQuota(unqualified(prior), options).expectedRemaining, 'normal heavy usage remains unchanged');
+  assert.equal(ordinary.paceLimited, true);
+  assert.equal(ordinary.estimatedCurrentRemaining, 64);
+  assert.ok(ordinary.expectedRemaining > forecastQuota(unqualified(prior), options).expectedRemaining + 15);
+  assert.equal(ordinary.series.observed.at(-1).remaining, 64);
 });
 
-test('a normal scheduled reset does not trigger heavy-day adjustment', () => {
+test('a scheduled reset limits an inherited spike without triggering the early-reset rule', () => {
   const { observations, options } = fixture();
   const scheduled = observations.map((entry, index) => index < 5 ? { ...entry, resetsAt: local(5, 0, 15) } : entry);
   const forecast = forecastQuota(scheduled, options);
   assert.equal(forecast.resetAdjustment, undefined);
-  close(forecast.expectedRemaining, forecastQuota(unqualified(scheduled), options).expectedRemaining, 'scheduled-reset forecast is unchanged');
+  assert.equal(forecast.paceLimited, true);
+  assert.equal(forecast.estimatedCurrentRemaining, 99);
+  assert.ok(forecast.expectedRemaining > forecastQuota(unqualified(scheduled), options).expectedRemaining);
 });
 
 test('a moved reset timestamp alone, small corrections, and dormant gaps do not establish replenishment', () => {

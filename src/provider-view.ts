@@ -156,6 +156,9 @@ function providerNotes(
     );
   }
   if (current.forecast.expired) return ['The last allowance window ended. A new provider reading is needed.'];
+  if (current.forecast.paceLimited) {
+    notes.push('The forecast gives a single burst less weight. Your expected pace can rise if busy days repeat.');
+  }
   if (current.provenance === 'derived-tokens') {
     notes.push('Allowance estimated from local activity and calibrated history.');
   }

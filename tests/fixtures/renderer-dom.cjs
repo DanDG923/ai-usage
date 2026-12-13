@@ -15,6 +15,23 @@ app.whenReady().then(async () => {
   await window.loadURL(process.env.AI_USAGE_RENDERER_URL);
   await until(() => document.querySelector('#tab-costs'));
   assert.equal(await evaluate(() => document.title), 'AI Usage');
+  // A weekly pace adjustment can appear and clear on refresh while a
+  // shorter allowance on the same card still has a genuine warning.
+  await evaluate(() => {
+    const next = window.testBridge.fixture();
+    const weekly = next.quotas.codex.windows[0];
+    const session = { ...structuredClone(weekly), bucketId: 'five_hour', bucketName: 'Five hour', windowMinutes: 300 };
+    session.forecast.state = 'critical';
+    weekly.forecast.paceLimited = true;
+    next.quotas.codex.windows = [session, weekly];
+    window.testBridge.push(next);
+  });
+  await until(() => document.querySelector('.provider-card.codex .provider-adjustment-note'));
+  assert.ok(await evaluate(() => document.querySelector('.provider-card.codex .provider-session .state-pill.critical')));
+  assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.provider-card.codex .provider-adjustment-note')]
+    .map((note) => [note.querySelector('strong').textContent, note.scrollWidth <= note.clientWidth])), [['Codex weekly', true]]);
+  await evaluate(() => window.testBridge.push(window.testBridge.fixture()));
+  await until(() => !document.querySelector('.provider-card.codex .provider-adjustment-note'));
   await evaluate(() => document.querySelector('#tab-costs').click());
   await until(() => document.querySelector('.task-card'));
   await evaluate(() => { document.querySelector('.task-card').open = true; window.testBridge.holdPages(true); const next = window.testBridge.fixture(); next.generatedAt = new Date(Date.now() + 1000).toISOString(); window.testBridge.push(next); });
