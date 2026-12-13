@@ -128,3 +128,48 @@ test('partial Claude transcript failures retain good scan times and reach the re
   }
   assert.equal(store.getQuota('claude').usedPercent, 10, 'successful provider evidence remains available');
 });
+
+test('Sonnet repair only replaces genuine obsolete seeds, even for overrides matching every old rate', t => {
+  for (const hour of [0, 9]) {
+    const store = fixture(t);
+    store.updatePrice({ model: 'claude-sonnet-5', inputUsdPerMillion: 3, cacheWriteUsdPerMillion: 3.75,
+      cacheWrite1hUsdPerMillion: hour, cacheReadUsdPerMillion: 0.3, outputUsdPerMillion: 15,
+      effectiveFrom: '2026-08-01', sourceUrl: 'https://platform.claude.com/docs/en/about-claude/pricing' });
+    const expected = store.resolvePrice('claude-sonnet-5');
+    store.close();
+    const reopened = new UsageStore(store.databasePath, store.backupDirectory);
+    t.after(() => reopened.close());
+    assert.deepEqual(reopened.resolvePrice('claude-sonnet-5'), expected);
+  }
+});
+
+test('SQLite and JSON restore keep current defaults eligible for updates and preserve genuine overrides', t => {
+  const source = fixture(t);
+  source.prepare(`UPDATE price_catalog SET input_usd_per_million = 4, cache_write_usd_per_million = 5,
+    cache_write_1h_usd_per_million = 5, cache_read_usd_per_million = 0.4, output_usd_per_million = 20,
+    effective_from = '2026-08-01', source_url = 'https://developers.openai.com/api/docs/models/compare'
+    WHERE model = 'gpt-5.6-sol'`).run();
+  const old = source.resolvePrice('gpt-5.6-sol');
+  assert.equal(old.is_seed, 1);
+  const saved = source.createBackup();
+  for (const file of [saved.databasePath, saved.exportPath]) {
+    const store = fixture(t);
+    store.restoreFromBackup(file);
+    assert.equal(store.resolvePrice(old.model).output_usd_per_million, 30);
+    assert.equal(store.resolvePrice(old.model).is_seed, 1);
+    assert.equal(store.resolvePrice('claude-sonnet-5').is_seed, 1);
+    store.restoreFromExport({ schemaVersion: 1, prices: [{ ...old, is_seed: 0 }] });
+    store.seed();
+    assert.equal(store.resolvePrice(old.model).output_usd_per_million, 20);
+    assert.equal(store.resolvePrice(old.model).is_seed, 0);
+    store.restoreFromBackup(file);
+    assert.equal(store.resolvePrice(old.model).output_usd_per_million, 20);
+  }
+  // Without provenance the same numbers could be an intentional override.
+  const legacy = fixture(t);
+  const { is_seed: _flag, ...ambiguous } = old;
+  legacy.restoreFromExport({ schemaVersion: 1, prices: [ambiguous] });
+  legacy.seed();
+  assert.equal(legacy.resolvePrice(old.model).output_usd_per_million, 20);
+  assert.equal(legacy.resolvePrice(old.model).is_seed, 0);
+});

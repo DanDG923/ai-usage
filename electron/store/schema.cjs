@@ -398,13 +398,14 @@ function seed(store) {
         .run(sol.input, sol.cacheWrite, sol.cacheWrite1h, sol.cacheRead, sol.output,
           sol.effectiveFrom, sol.sourceUrl, sol.model);
     }
-    // Repair only the obsolete built-in Sonnet row. User-edited rows do not
-    // match this complete old vector and are left alone.
+    // Only an untouched default can be migrated. An explicit override (or a
+    // legacy row with unknown ownership) may have exactly the same rates.
     store.prepare(`UPDATE price_catalog SET input_usd_per_million = 2,
         cache_write_usd_per_million = 2.5, cache_write_1h_usd_per_million = 4,
         cache_read_usd_per_million = 0.2, output_usd_per_million = 10,
         effective_from = '2026-08-01'
-        WHERE model = 'claude-sonnet-5' AND input_usd_per_million = 3
+        WHERE model = 'claude-sonnet-5' AND is_seed = 1 AND input_usd_per_million = 3
+          AND cache_write_1h_usd_per_million = 0
           AND cache_write_usd_per_million = 3.75 AND cache_read_usd_per_million = 0.3
           AND output_usd_per_million = 15`).run();
     if (store.addedOneHourPriceColumn) {

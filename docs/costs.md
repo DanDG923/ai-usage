@@ -58,7 +58,7 @@ These are standard API-equivalent estimates, not ChatGPT subscription charges.
 
 - A model is priced by its own catalogue row or a dated snapshot of it (such as `-20251001`); a point release such as a future `claude-fable-5-3` shows as unpriced until it has a row, rather than borrowing its predecessor's price.
 - Unknown or future model names are not assigned a guessed price: their tokens remain visible, price coverage drops, and totals are labelled **At least** until you add the missing row.
-- Existing token records are repriced automatically when the new catalogue loads, and saved custom prices are preserved.
+- Existing token records are repriced automatically when the new catalogue loads, and saved custom prices are preserved. Restoring a backup keeps current built-in prices for rows marked as defaults. Older backups without that marker are treated as user prices.
 
 ### Price coverage
 
