@@ -8,6 +8,10 @@ const SNAPSHOT_CHUNK_BYTES = 4 * 1024 * 1024;
 const GZIP_HEADER_BYTES = 10, GZIP_TRAILER_BYTES = 8;
 // A chunk that does not compress is stored with a few bytes per block added.
 const MAX_MEMBER_BYTES = SNAPSHOT_CHUNK_BYTES + 64 * 1024;
+// A ledger unpacks to about ten times its compressed size: every record holds
+// a key and figures of its own. A small file made to unpack to gigabytes is
+// refused before it fills the disk, without capping how large a ledger can be.
+const MAX_EXPANSION = 100, MIN_EXPANDED_LIMIT_BYTES = 64 * 1024 * 1024;
 
 // Concatenated gzip members are a standard gzip stream. Keeping each member
 // bounded avoids both V8's maximum string length and retaining the ledger.
@@ -89,8 +93,9 @@ function compressSnapshot(source, target) {
 
 /**
  * Unpacks a copy written by compressSnapshot, checking each member against its
- * checksum. gunzipSync would run all members together and hold the whole
- * ledger, so each is inflated on its own, which also tells where it ends.
+ * checksum and the total against MAX_EXPANSION. gunzipSync would run all
+ * members together and hold the whole ledger, so each is inflated on its own,
+ * which also tells where it ends.
  * @param {string} source
  * @param {string} target
  */
@@ -102,6 +107,8 @@ function expandSnapshot(source, target) {
     try {
       const size = fs.fstatSync(input).size;
       const window = Buffer.allocUnsafe(MAX_MEMBER_BYTES);
+      const limit = Math.max(MIN_EXPANDED_LIMIT_BYTES, size * MAX_EXPANSION);
+      let expanded = 0;
       if (!size) throw damaged();
       for (let position = 0; position < size;) {
         const wanted = Math.min(window.length, size - position);
@@ -114,6 +121,8 @@ function expandSnapshot(source, target) {
         const trailer = GZIP_HEADER_BYTES + engine.bytesWritten;
         if (trailer + GZIP_TRAILER_BYTES > length || window.readUInt32LE(trailer) !== crc32(buffer)
           || window.readUInt32LE(trailer + 4) !== buffer.length) throw damaged();
+        expanded += buffer.length;
+        if (expanded > limit) throw new Error('The compressed backup unpacks to far more than a ledger would.');
         for (let offset = 0; offset < buffer.length;) offset += fs.writeSync(output, buffer, offset);
         position += trailer + GZIP_TRAILER_BYTES;
       }

@@ -276,6 +276,19 @@ test('a compressed copy is unpacked a chunk at a time and checked throughout', (
   refuses(Buffer.alloc(0), 'an empty file');
 });
 
+test('a small file made to unpack to far more than a ledger is refused early', () => withStore((store) => {
+  const [source, bomb] = ['source', 'bomb.sqlite.gz'].map((name) => path.join(store.backupDirectory, name));
+  fs.writeFileSync(source, Buffer.alloc(80 * 1024 * 1024));
+  compressSnapshot(source, bomb);
+  fs.rmSync(source);
+  const plain = path.join(store.backupDirectory, 'plain');
+  assert.throws(() => expandSnapshot(bomb, plain), /far more than a ledger/);
+  assert.equal(fs.statSync(plain).size, 64 * 1024 * 1024, 'nothing is written past the limit');
+  fs.rmSync(plain);
+  assert.throws(() => store.restoreFromBackup(bomb), /not a readable AI Usage backup/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), ['bomb.sqlite.gz'], 'the part already unpacked is removed');
+}));
+
 test('a backup recreates a backup folder deleted while the app runs', () => withStore((store) => {
   fs.rmSync(store.backupDirectory, { recursive: true, force: true });
   const backup = store.createBackup({ exportJson: false });
