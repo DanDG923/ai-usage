@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.73 — 22 December 2026
+
+- Add Claude Opus 5.6 and Sonnet 5.6 to Settings → API pricing, and use their own rates in the Fable estimate. AI Usage now estimates costs for new and previously imported sessions. Any custom prices you saved for these models stay in place.
+- Count Claude Code requests that consult the advisor, along with the advisor's own tokens. These requests were left out before, so past Claude totals can rise. The first refresh after updating reads your Claude Code logs again once to recover them.
+- Compress the database copy in each backup, to about a tenth of its size on a typical ledger. Backups you already have stay as they are and can still be restored. Versions before 1.0.73 cannot open the new `.sqlite.gz` files.
+- Check a compressed backup while it is unpacked, and refuse one that is damaged or built to fill the disk.
+- Shorten Codex error messages in the status text and notifications, tighten the content policy of the app's windows, and update the semver dependency to 7.8.6.
+
 ## 1.0.72 — 13 December 2026
 
 - Keep a single intensive session from setting the pace for the rest of the week. After three earlier days of measured use, the expected forecast compares a burst with your usual pattern. All usage still counts against your balance. A second busy day can raise the forecast.
