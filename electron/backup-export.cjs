@@ -69,6 +69,19 @@ function readExport(filePath) {
   }
 }
 
+/**
+ * Fills the buffer from `position`, however few bytes each read returns.
+ * @param {number} fd
+ * @param {Buffer} buffer
+ * @param {number} position
+ * @returns {number} the bytes read, fewer than the buffer holds only at the end of the file
+ */
+function readFully(fd, buffer, position) {
+  let length = 0;
+  for (let read; length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, position + length)) > 0;) length += read;
+  return length;
+}
+
 // The SQLite copy of a backup is stored compressed, about a tenth of its size.
 // One gzip member per chunk, as in writeExport, so the ledger is never held in
 // memory; any gzip tool unpacks the file to a plain database.
@@ -82,7 +95,7 @@ function compressSnapshot(source, target) {
     const output = fs.openSync(target, 'wx');
     try {
       const chunk = Buffer.allocUnsafe(SNAPSHOT_CHUNK_BYTES);
-      for (let length; (length = fs.readSync(input, chunk, 0, chunk.length, null)) > 0;) {
+      for (let position = 0, length; (length = readFully(input, chunk, position)) > 0; position += length) {
         const bytes = gzipSync(chunk.subarray(0, length));
         for (let offset = 0; offset < bytes.length;) offset += fs.writeSync(output, bytes, offset);
       }
@@ -111,10 +124,8 @@ function expandSnapshot(source, target) {
       let expanded = 0;
       if (!size) throw damaged();
       for (let position = 0; position < size;) {
-        const wanted = Math.min(window.length, size - position);
-        let length = 0;
-        for (let read; length < wanted && (read = fs.readSync(input, window, length, wanted - length, position + length)) > 0;) length += read;
-        if (length < wanted || length < GZIP_HEADER_BYTES || window.readUInt32BE(0) !== 0x1f8b0800) throw damaged();
+        const length = readFully(input, window, position);
+        if (length < GZIP_HEADER_BYTES || window.readUInt32BE(0) !== 0x1f8b0800) throw damaged();
         // With `info` the call also returns its engine, which counts the input it used.
         const { buffer, engine } = /** @type {{ buffer: Buffer, engine: import('node:zlib').InflateRaw }} */ (/** @type {unknown} */ (
           inflateRawSync(window.subarray(GZIP_HEADER_BYTES, length), { info: true, maxOutputLength: SNAPSHOT_CHUNK_BYTES })));
@@ -125,6 +136,9 @@ function expandSnapshot(source, target) {
         if (expanded > limit) throw new Error('The compressed backup unpacks to far more than a ledger would.');
         for (let offset = 0; offset < buffer.length;) offset += fs.writeSync(output, buffer, offset);
         position += trailer + GZIP_TRAILER_BYTES;
+        // compressSnapshot fills every chunk but the last. Without this, a file
+        // of tiny members would cost a full read for each of them.
+        if (buffer.length < SNAPSHOT_CHUNK_BYTES && position < size) throw damaged();
       }
     } finally { fs.closeSync(output); }
   } finally { fs.closeSync(input); }

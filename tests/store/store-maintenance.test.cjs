@@ -274,6 +274,21 @@ test('a compressed copy is unpacked a chunk at a time and checked throughout', (
   refuses(bytes.subarray(0, bytes.length - 100_000), 'a cut chunk');
   refuses(Buffer.concat([bytes, Buffer.from('extra')]), 'trailing bytes');
   refuses(Buffer.alloc(0), 'an empty file');
+
+  let read = t.mock.method(fs, 'readSync');
+  refuses(Buffer.concat(Array.from({ length: 1000 }, () => require('node:zlib').gzipSync('x'))), 'a file of tiny members');
+  assert.ok(read.mock.callCount() <= 2, 'refused at the first of them');
+  read.mock.restore();
+
+  // A disk may return less than was asked for; the chunks are filled all the same.
+  const { readSync } = fs;
+  for (const file of [plain, packed]) fs.rmSync(file, { force: true });
+  read = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, Math.min(length, 1_000_000), position));
+  compressSnapshot(source, packed);
+  expandSnapshot(packed, plain);
+  read.mock.restore();
+  assert.ok(fs.readFileSync(packed).equals(bytes));
+  assert.ok(fs.readFileSync(plain).equals(contents));
 });
 
 test('a small file made to unpack to far more than a ledger is refused early', () => withStore((store) => {
