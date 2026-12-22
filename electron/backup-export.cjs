@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const { gzipSync, gunzipSync } = require('node:zlib');
 const MAX_RESTORE_BYTES = 64 * 1024 * 1024;
+const SNAPSHOT_CHUNK_BYTES = 4 * 1024 * 1024;
 
 // Concatenated gzip members are a standard gzip stream. Keeping each member
 // bounded avoids both V8's maximum string length and retaining the ledger.
@@ -47,15 +48,46 @@ function writeExport(filePath, database, settings, { maxBytes = Infinity } = {})
 /** @param {string | null | undefined} filePath */
 function readExport(filePath) {
   if (!filePath || !fs.existsSync(filePath)) throw new Error('That backup file could not be found.');
-  if (fs.statSync(filePath).size > MAX_RESTORE_BYTES) throw new Error('This export exceeds the 64 MB restore limit. Restore its paired .sqlite backup instead.');
+  if (fs.statSync(filePath).size > MAX_RESTORE_BYTES) throw new Error('This export exceeds the 64 MB restore limit. Restore its paired SQLite backup instead.');
   try {
     const bytes = fs.readFileSync(filePath);
     const decoded = bytes[0] === 0x1f && bytes[1] === 0x8b
       ? gunzipSync(bytes, { maxOutputLength: MAX_RESTORE_BYTES }) : bytes;
     return JSON.parse(decoded.toString('utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ERR_BUFFER_TOO_LARGE') throw new Error('This export exceeds the 64 MB restore limit. Restore its paired .sqlite backup instead.');
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ERR_BUFFER_TOO_LARGE') throw new Error('This export exceeds the 64 MB restore limit. Restore its paired SQLite backup instead.');
     throw new Error('That file is not a readable AI Usage export.');
   }
 }
-module.exports = { writeExport, readExport, MAX_RESTORE_BYTES };
+
+// The SQLite copy of a backup is stored compressed, about a tenth of its size.
+// One gzip member per chunk, as in writeExport, so the ledger is never held in
+// memory; any gzip tool unpacks the file to a plain database.
+/**
+ * @param {string} source
+ * @param {string} target
+ */
+function compressSnapshot(source, target) {
+  const input = fs.openSync(source, 'r');
+  try {
+    const output = fs.openSync(target, 'wx');
+    try {
+      const chunk = Buffer.allocUnsafe(SNAPSHOT_CHUNK_BYTES);
+      for (let length; (length = fs.readSync(input, chunk, 0, chunk.length, null)) > 0;) {
+        const bytes = gzipSync(chunk.subarray(0, length));
+        for (let offset = 0; offset < bytes.length;) offset += fs.writeSync(output, bytes, offset);
+      }
+      fs.fsyncSync(output);
+    } finally { fs.closeSync(output); }
+  } finally { fs.closeSync(input); }
+}
+
+/**
+ * Unpacks a compressed copy, checking it against its own checksums.
+ * @param {string} source
+ * @param {string} target
+ */
+function expandSnapshot(source, target) {
+  fs.writeFileSync(target, gunzipSync(fs.readFileSync(source)), { flag: 'wx' });
+}
+module.exports = { writeExport, readExport, compressSnapshot, expandSnapshot, MAX_RESTORE_BYTES };

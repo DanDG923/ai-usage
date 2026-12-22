@@ -27,6 +27,12 @@ const {
 } = require('./settings.cjs');
 const { BUILT_IN_PRICE_BY_MODEL, priceModelName, priceEffectiveFrom, priceSourceUrl } = require('./pricing.cjs');
 
+/** @param {import('../store.cjs').Store} store */
+function newBackupBase(store) {
+  const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
+  return path.join(store.backupDirectory, `ai-usage-${stamp}-${require('node:crypto').randomUUID()}`);
+}
+
 // When the last scheduled backup was tried, so a failing one is retried hourly.
 const BACKUP_ATTEMPT_KEY = 'maintenance.backup-attempt';
 
@@ -40,19 +46,21 @@ const BACKUP_ATTEMPT_KEY = 'maintenance.backup-attempt';
  * @param {{ exportJson?: boolean, keep?: string | null }} [options]
  */
 function createBackup(store, options = {}) {
-  const stamp = `${new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')}-${require('node:crypto').randomUUID()}`;
-  const databasePath = path.join(store.backupDirectory, `ai-usage-${stamp}.sqlite`);
-  const exportPath = path.join(store.backupDirectory, `ai-usage-${stamp}.aiusage.json.gz`);
+  const base = newBackupBase(store);
+  const databasePath = `${base}.sqlite.gz`;
+  const exportPath = `${base}.aiusage.json.gz`;
+  // The export is read from the plain copy, which is then compressed and dropped.
+  const plainDatabase = `${base}.sqlite.partial`;
   const partialDatabase = `${databasePath}.partial`, partialExport = `${exportPath}.partial`;
   let exported = options.exportJson !== false;
   // The folder is shown in Settings and can be deleted while the app runs.
   fs.mkdirSync(store.backupDirectory, { recursive: true });
   store.sweepPartialBackups();
   try {
-    store.db.prepare('VACUUM INTO ?').run(partialDatabase);
+    const { writeExport, compressSnapshot, MAX_RESTORE_BYTES } = require('../backup-export.cjs');
+    store.db.prepare('VACUUM INTO ?').run(plainDatabase);
     if (exported) {
-      const { writeExport, MAX_RESTORE_BYTES } = require('../backup-export.cjs');
-      const copy = new DatabaseSync(partialDatabase, { readOnly: true });
+      const copy = new DatabaseSync(plainDatabase, { readOnly: true });
       try {
         writeExport(partialExport, copy, backupSettings(copy), { maxBytes: MAX_RESTORE_BYTES });
       } catch (error) {
@@ -61,12 +69,14 @@ function createBackup(store, options = {}) {
       } finally { copy.close(); }
       if (!exported) fs.rmSync(partialExport, { force: true });
     }
+    compressSnapshot(plainDatabase, partialDatabase);
+    fs.rmSync(plainDatabase, { force: true });
     fs.renameSync(partialDatabase, databasePath);
     if (exported) fs.renameSync(partialExport, exportPath);
     store.prepare('INSERT INTO backups(created_at, database_path, export_path) VALUES (?, ?, ?)')
       .run(iso(), databasePath, exported ? exportPath : '');
   } catch (error) {
-    for (const file of [partialDatabase, partialExport, databasePath, exportPath]) {
+    for (const file of [plainDatabase, partialDatabase, partialExport, databasePath, exportPath]) {
       try { fs.unlinkSync(file); } catch { /* A later partial sweep retries locked files. */ }
     }
     throw error;
@@ -84,13 +94,15 @@ function createBackup(store, options = {}) {
  * @returns {RestorePayload}
  */
 function readExport(store, filePath) {
-  if (/\.sqlite$/i.test(String(filePath || ''))) return store.readDatabaseBackup(filePath);
+  if (/\.sqlite(?:\.gz)?$/i.test(String(filePath || ''))) return store.readDatabaseBackup(filePath);
   return require('../backup-export.cjs').readExport(filePath);
 }
 
 // A SQLite backup restores a ledger of any size: its records are read as
 // the merge consumes them, in the export's shape, so restoreFromExport
 // applies the same validation and merge rules. The caller calls close().
+// A compressed copy is unpacked beside the backups first, under the name of
+// a partial one, so a file left by a crash is swept like any other.
 /**
  * @param {import('../store.cjs').Store} store
  * @param {string} filePath
@@ -100,8 +112,16 @@ function readDatabaseBackup(store, filePath) {
   if (!filePath || !fs.existsSync(filePath)) throw new Error('That backup file could not be found.');
   /** @type {DatabaseSync | undefined} */
   let database;
+  const unpacked = /\.gz$/i.test(filePath) ? `${newBackupBase(store)}.sqlite.partial` : null;
+  const close = () => {
+    try { database?.close(); } finally { if (unpacked) fs.rmSync(unpacked, { force: true }); }
+  };
   try {
-    database = new DatabaseSync(filePath, { readOnly: true });
+    if (unpacked) {
+      fs.mkdirSync(store.backupDirectory, { recursive: true });
+      require('../backup-export.cjs').expandSnapshot(filePath, unpacked);
+    }
+    database = new DatabaseSync(unpacked ?? filePath, { readOnly: true });
     const tables = new Set(/** @type {{ name: string }[]} */ (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).map((row) => row.name));
     if (!['settings', 'quota_observations', 'usage_events'].every((table) => tables.has(table))) throw new Error('Not an AI Usage database.');
     // On the two casts below: `database` was opened above and is never reassigned.
@@ -115,10 +135,10 @@ function readDatabaseBackup(store, filePath) {
       dailyUsage: rows('account_daily_usage'),
       prices: [...rows('price_catalog')],
       desktopEstimates: [...rows('desktop_chat_estimates')],
-      close: () => /** @type {DatabaseSync} */ (database).close(),
+      close,
     };
   } catch {
-    try { database?.close(); } catch { /* Report the unreadable file instead. */ }
+    try { close(); } catch { /* Report the unreadable file instead. */ }
     throw new Error('That file is not a readable AI Usage backup.');
   }
 }
@@ -131,7 +151,7 @@ function sweepPartialBackups(store, nowMs = Date.now()) {
   // Missing registrations can mean database recovery, not failed backups.
   // Completed files may be the only remaining history; only partials are disposable.
   for (const entry of fs.readdirSync(store.backupDirectory, { withFileTypes: true })) {
-    if (!entry.isFile() || !/^ai-usage-\d{4}-\d{2}-\d{2}T[\dZ-]+-[\da-f-]{36}\.(?:sqlite|aiusage\.json\.gz)\.partial$/.test(entry.name)) continue;
+    if (!entry.isFile() || !/^ai-usage-\d{4}-\d{2}-\d{2}T[\dZ-]+-[\da-f-]{36}\.(?:sqlite(?:\.gz)?|aiusage\.json\.gz)\.partial$/.test(entry.name)) continue;
     const file = path.join(store.backupDirectory, entry.name);
     try {
       if (nowMs - fs.statSync(file).mtimeMs <= DAY_MS) continue;

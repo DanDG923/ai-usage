@@ -70,7 +70,7 @@ function assertArchive(entries) {
     return /(^|\/)(?:backups|\.git|\.codex|\.claude)(?:\/|$)/i.test(entry)
       || ['-', '--wal', '--shm', 'ai-usage.sqlite', 'ai-usage.sqlite-wal', 'ai-usage.sqlite-shm'].includes(basename)
       || ['auth.json', '.credentials.json', 'hosts.yml', '.env'].includes(basename)
-      || /\.sqlite(?:-(?:wal|shm))?$/i.test(basename)
+      || /\.sqlite(?:-(?:wal|shm)|\.gz)?$/i.test(basename)
       || basename.endsWith('.aiusage.json');
   });
   if (privateLocalData.length) fail(`private local data is packaged: ${privateLocalData.slice(0, 5).join(', ')}`);

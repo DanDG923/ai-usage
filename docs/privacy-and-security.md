@@ -70,9 +70,9 @@ How release access is controlled on the repository side is in [Releasing](releas
 
 ## Data and backups
 
-The database is stored under the standard Windows app-data directory for AI Usage. New backups are written to `%APPDATA%\ai-usage\Backups` as both a SQLite snapshot and a compressed `.aiusage.json.gz` export. Daily backup creation is enabled by default, and **Back up now** is available at any time.
+The database is stored under the standard Windows app-data directory for AI Usage. New backups are written to `%APPDATA%\ai-usage\Backups` as both a compressed SQLite snapshot (`.sqlite.gz`) and a compressed `.aiusage.json.gz` export. The export is left out once its contents pass 64 MB; the snapshot restores a ledger of any size. Daily backup creation is enabled by default, and **Back up now** is available at any time.
 
-Restore accepts both compressed exports and legacy `.aiusage.json` files; browse to `Documents\AI Usage\Backups` to select an older export. Existing backups outside the current backup folder and completed files absent from the database's backup list are protected from automatic pruning.
+Restore accepts both, along with the uncompressed `.sqlite` snapshots written before 1.0.73 and legacy `.aiusage.json` files; browse to `Documents\AI Usage\Backups` to select an older export. Existing backups outside the current backup folder and completed files absent from the database's backup list are protected from automatic pruning.
 
 Backups, restores, and CSV exports run in a dedicated background worker. Storage changes are queued safely, and quitting waits for active storage work to complete.
 

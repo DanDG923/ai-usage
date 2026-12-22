@@ -43,7 +43,7 @@ test('scheduled backup after corruption preserves and restores completed unregis
 test('backup sweep removes only old owned partials and preserves recent, completed and unrelated files', (t) => {
   const { store, backups } = fixture(t);
   const stem = 'ai-usage-2026-09-01T12-00-00-000Z-12345678-1234-1234-1234-123456789abc';
-  const names = [`${stem}.sqlite.partial`, `${stem}.aiusage.json.gz.partial`,
+  const names = [`${stem}.sqlite.partial`, `${stem}.sqlite.gz.partial`, `${stem}.aiusage.json.gz.partial`,
     `${stem}.sqlite`, `${stem}.aiusage.json.gz`, 'unrelated.sqlite.partial',
     'ai-usage-2026-09-02T12-00-00-000Z-12345678-1234-1234-1234-123456789abc.sqlite.partial'];
   for (const [index, name] of names.entries()) {
@@ -52,7 +52,7 @@ test('backup sweep removes only old owned partials and preserves recent, complet
     if (index !== names.length - 1) fs.utimesSync(file, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY));
   }
   store.sweepPartialBackups();
-  assert.deepEqual(fs.readdirSync(backups).sort(), names.slice(2).sort());
+  assert.deepEqual(fs.readdirSync(backups).sort(), names.slice(3).sort());
 });
 
 function fableReadings(store, alternate = true) {

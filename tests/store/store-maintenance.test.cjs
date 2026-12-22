@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { withTempStore } = require('../helpers/stores.cjs');
+const { expandSnapshot } = require('../../electron/backup-export.cjs');
 const { exhaustionTime, forecastQuota } = require('../../electron/forecast.cjs');
 const { iso } = require('../helpers/time.cjs');
 
@@ -204,19 +205,43 @@ test('restoring an older SQLite backup keeps the settings that backup never stor
   // Make the copy look like a version that predates the newer settings and
   // stored the desktop-notification switch under its old name.
   const { DatabaseSync } = require('node:sqlite');
-  const old = new DatabaseSync(backup.databasePath);
+  // Versions before 1.0.73 also kept the copy uncompressed.
+  const legacy = backup.databasePath.replace(/\.gz$/, '');
+  expandSnapshot(backup.databasePath, legacy);
+  const old = new DatabaseSync(legacy);
   old.exec("DELETE FROM settings WHERE key != 'theme'");
   old.exec(`UPDATE settings SET value_json = '"dark"' WHERE key = 'theme'`);
   old.exec("INSERT INTO settings(key, value_json, updated_at) VALUES ('notifyInApp', 'false', '2026-01-01T00:00:00Z')");
   old.close();
   store.updateSettings({ notifyDesktop: true });
-  const payload = store.readExport(backup.databasePath);
+  const payload = store.readExport(legacy);
   try {
     assert.equal(store.restoreFromExport(payload).settings, 2);
   } finally { payload.close?.(); }
   const settings = store.getSettings();
   assert.deepEqual([settings.theme, settings.notifyDesktop, settings.claudeFreeResets, settings.softwareRendering],
     ['dark', false, 2, false]);
+}));
+
+test('the SQLite copy is compressed, restores without its export and leaves nothing unpacked', () => withStore((store) => {
+  store.recordUsageEvent({ eventKey: 'kept', sourceId: 'claude', occurredAt: '2026-09-01T12:00:00Z', model: 'claude-opus-5', inputTokens: 42 });
+  const backup = store.createBackup({ exportJson: false });
+  assert.match(backup.databasePath, /\.sqlite\.gz$/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)], 'the plain copy is dropped');
+  const plain = path.join(store.backupDirectory, 'plain.sqlite');
+  expandSnapshot(backup.databasePath, plain);
+  assert.ok(fs.statSync(backup.databasePath).size < fs.statSync(plain).size / 2);
+  fs.rmSync(plain);
+
+  store.prepare('DELETE FROM usage_events').run();
+  assert.equal(store.restoreFromBackup(backup.databasePath).usageEvents, 1);
+  assert.equal(store.prepare("SELECT input_tokens FROM usage_events WHERE event_key = 'kept'").get().input_tokens, 42);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)]);
+
+  const bytes = fs.readFileSync(backup.databasePath);
+  fs.writeFileSync(backup.databasePath, bytes.subarray(0, bytes.length - 20));
+  assert.throws(() => store.restoreFromBackup(backup.databasePath), /not a readable AI Usage backup/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)], 'a damaged copy leaves nothing behind');
 }));
 
 test('a backup recreates a backup folder deleted while the app runs', () => withStore((store) => {

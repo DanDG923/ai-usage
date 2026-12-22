@@ -208,7 +208,7 @@ function registerIpc(context) {
       title: 'Restore an AI Usage backup',
       defaultPath: store.backupDirectory,
       properties: ['openFile'],
-      // A .sqlite backup restores any ledger size; exports stop at 64 MB.
+      // A SQLite backup (.sqlite.gz, or .sqlite before 1.0.73) restores any ledger size; exports stop at 64 MB.
       filters: [{ name: 'AI Usage backup', extensions: ['sqlite', 'gz', 'json'] }],
     });
     if (chosen.canceled || !chosen.filePaths?.length) return { cancelled: true };
