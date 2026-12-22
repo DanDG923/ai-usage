@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { withTempStore } = require('../helpers/stores.cjs');
-const { expandSnapshot } = require('../../electron/backup-export.cjs');
+const { compressSnapshot, expandSnapshot } = require('../../electron/backup-export.cjs');
 const { exhaustionTime, forecastQuota } = require('../../electron/forecast.cjs');
 const { iso } = require('../helpers/time.cjs');
 
@@ -243,6 +243,38 @@ test('the SQLite copy is compressed, restores without its export and leaves noth
   assert.throws(() => store.restoreFromBackup(backup.databasePath), /not a readable AI Usage backup/);
   assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)], 'a damaged copy leaves nothing behind');
 }));
+
+test('a compressed copy is unpacked a chunk at a time and checked throughout', (t) => {
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ai-usage-snapshot-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const [source, packed, plain] = ['source', 'packed.gz', 'plain'].map((name) => path.join(directory, name));
+  // Chunks that do and do not compress, and a last one that is not full.
+  const contents = Buffer.concat([Buffer.alloc(5 * 1024 * 1024, 'usage'), require('node:crypto').randomBytes(9 * 1024 * 1024)]);
+  fs.writeFileSync(source, contents);
+  compressSnapshot(source, packed);
+  const bytes = fs.readFileSync(packed);
+  assert.ok(require('node:zlib').gunzipSync(bytes).equals(contents), 'any gzip tool reads the file');
+
+  const write = t.mock.method(fs, 'writeSync');
+  expandSnapshot(packed, plain);
+  const largest = Math.max(...write.mock.calls.map((call) => call.arguments[1].length));
+  write.mock.restore();
+  assert.ok(largest <= 4 * 1024 * 1024, 'no more than one chunk is held');
+  assert.ok(fs.readFileSync(plain).equals(contents));
+
+  const refuses = (damaged, reason) => {
+    fs.rmSync(plain, { force: true });
+    fs.writeFileSync(packed, damaged);
+    assert.throws(() => expandSnapshot(packed, plain), undefined, reason);
+  };
+  const flipped = Buffer.from(bytes);
+  flipped[bytes.length - 100_000] ^= 1;
+  refuses(flipped, 'a changed byte');
+  refuses(bytes.subarray(0, bytes.length - 3), 'a cut trailer');
+  refuses(bytes.subarray(0, bytes.length - 100_000), 'a cut chunk');
+  refuses(Buffer.concat([bytes, Buffer.from('extra')]), 'trailing bytes');
+  refuses(Buffer.alloc(0), 'an empty file');
+});
 
 test('a backup recreates a backup folder deleted while the app runs', () => withStore((store) => {
   fs.rmSync(store.backupDirectory, { recursive: true, force: true });

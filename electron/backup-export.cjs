@@ -1,8 +1,13 @@
 'use strict';
 const fs = require('node:fs');
-const { gzipSync, gunzipSync } = require('node:zlib');
+const { crc32, gzipSync, gunzipSync, inflateRawSync } = require('node:zlib');
 const MAX_RESTORE_BYTES = 64 * 1024 * 1024;
 const SNAPSHOT_CHUNK_BYTES = 4 * 1024 * 1024;
+// gzipSync writes a fixed header without optional fields, and a trailer of
+// the CRC-32 and length of what it packed.
+const GZIP_HEADER_BYTES = 10, GZIP_TRAILER_BYTES = 8;
+// A chunk that does not compress is stored with a few bytes per block added.
+const MAX_MEMBER_BYTES = SNAPSHOT_CHUNK_BYTES + 64 * 1024;
 
 // Concatenated gzip members are a standard gzip stream. Keeping each member
 // bounded avoids both V8's maximum string length and retaining the ledger.
@@ -83,11 +88,36 @@ function compressSnapshot(source, target) {
 }
 
 /**
- * Unpacks a compressed copy, checking it against its own checksums.
+ * Unpacks a copy written by compressSnapshot, checking each member against its
+ * checksum. gunzipSync would run all members together and hold the whole
+ * ledger, so each is inflated on its own, which also tells where it ends.
  * @param {string} source
  * @param {string} target
  */
 function expandSnapshot(source, target) {
-  fs.writeFileSync(target, gunzipSync(fs.readFileSync(source)), { flag: 'wx' });
+  const damaged = () => new Error('The compressed backup is damaged.');
+  const input = fs.openSync(source, 'r');
+  try {
+    const output = fs.openSync(target, 'wx');
+    try {
+      const size = fs.fstatSync(input).size;
+      const window = Buffer.allocUnsafe(MAX_MEMBER_BYTES);
+      if (!size) throw damaged();
+      for (let position = 0; position < size;) {
+        const wanted = Math.min(window.length, size - position);
+        let length = 0;
+        for (let read; length < wanted && (read = fs.readSync(input, window, length, wanted - length, position + length)) > 0;) length += read;
+        if (length < wanted || length < GZIP_HEADER_BYTES || window.readUInt32BE(0) !== 0x1f8b0800) throw damaged();
+        // With `info` the call also returns its engine, which counts the input it used.
+        const { buffer, engine } = /** @type {{ buffer: Buffer, engine: import('node:zlib').InflateRaw }} */ (/** @type {unknown} */ (
+          inflateRawSync(window.subarray(GZIP_HEADER_BYTES, length), { info: true, maxOutputLength: SNAPSHOT_CHUNK_BYTES })));
+        const trailer = GZIP_HEADER_BYTES + engine.bytesWritten;
+        if (trailer + GZIP_TRAILER_BYTES > length || window.readUInt32LE(trailer) !== crc32(buffer)
+          || window.readUInt32LE(trailer + 4) !== buffer.length) throw damaged();
+        for (let offset = 0; offset < buffer.length;) offset += fs.writeSync(output, buffer, offset);
+        position += trailer + GZIP_TRAILER_BYTES;
+      }
+    } finally { fs.closeSync(output); }
+  } finally { fs.closeSync(input); }
 }
 module.exports = { writeExport, readExport, compressSnapshot, expandSnapshot, MAX_RESTORE_BYTES };
