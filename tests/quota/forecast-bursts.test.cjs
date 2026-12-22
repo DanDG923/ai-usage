@@ -212,6 +212,24 @@ test('an earlier burst cannot explain away a large unobserved or multiday increa
   }
 });
 
+test('heavy use at the first reading lifts the limit before the window has run for an hour', () => {
+  const history = daily([0, 3, 6, 9, 29, 32, 35, 38], 1);
+  for (const schedule of [fullDay, { ...fullDay, activeDays: [] }]) {
+    for (const minutes of [1, 30, 59]) {
+      const at = start + minutes * 60_000;
+      const heavy = run([...history, row(at, 60)], { schedule });
+      assert.equal(heavy.windowPace, null);
+      assert.equal(heavy.estimatedCurrentRemaining, 40);
+      assert.equal(heavy.paceLimited, undefined, `${minutes} minutes`);
+      assert.equal(heavy.state, 'risk');
+      // One point is no evidence of a new pace: last week's spike stays limited.
+      const light = run([...history, row(at, 1)], { schedule });
+      assert.equal(light.paceLimited, true);
+      assert.equal(light.state, 'safe');
+    }
+  }
+});
+
 test('one point already used at the first poll does not turn an observed two-hour burst into a week of them', () => {
   const history = normalWeek();
   const first = run([...history, row(start, 0), row(start + 2 * HOUR, 20)]);

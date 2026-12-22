@@ -42,6 +42,8 @@ const {
  * @property {RateAnchor | null} offSchedule The off-schedule pace of this window.
  * @property {number | null} windowPace Points per scheduled hour across this window; null before it has covered an hour of them.
  * @property {number | null} offWindowPace Points per off-schedule hour across this window; null before it has covered an hour of them.
+ * @property {number} activeUsed The points this window spent in scheduled hours, known even before it has a pace.
+ * @property {number} offUsed The points this window spent off schedule, known even before it has a pace.
  * @property {number} activeHours The scheduled hours this window has covered.
  * @property {number} offHours The off-schedule hours this window has covered.
  */
@@ -303,7 +305,10 @@ function windowAnchors({ currentCluster, clusters, schedule, nowMs, excluded, da
     : null;
   const offSchedule = offWindowPace == null
     ? null : { rate: offWindowPace, weight: clamp(anchorOffHours / ANCHOR_FULL_WEIGHT_HOURS, 0, MAX_ANCHOR_WEIGHT) };
-  return { active, offSchedule, windowPace, offWindowPace, activeHours: anchorActiveHours, offHours: anchorOffHours };
+  return {
+    active, offSchedule, windowPace, offWindowPace,
+    activeUsed: activeAnchorUsed, offUsed: offAnchorUsed, activeHours: anchorActiveHours, offHours: anchorOffHours,
+  };
 }
 
 module.exports = { splitWindowUsage, windowAnchors, windowPaceOf };
