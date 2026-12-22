@@ -577,6 +577,67 @@ function listTranscriptFiles(root, cutoffMs, legacyFiles = new Set()) {
   return files;
 }
 
+// A request that consulted the advisor tool lists its passes in
+// `usage.iterations`. The top-level counts are the sum of the executor's
+// passes and leave the advisor's out, which bill at the advisor model's rates.
+// https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool
+/**
+ * @param {Record<string, any>} usage
+ * @returns {Record<string, any>[]}
+ */
+function usageIterations(usage) {
+  return Array.isArray(usage.iterations) ? usage.iterations.filter((pass) => pass && typeof pass === 'object') : [];
+}
+
+/** @param {Record<string, any>} usage A request's usage, or one pass of it. */
+function cacheWrites(usage) {
+  const cacheCreation = usage.cache_creation || {};
+  let fiveMinute = Number(cacheCreation.ephemeral_5m_input_tokens || 0);
+  const oneHour = Number(cacheCreation.ephemeral_1h_input_tokens || 0);
+  const total = Number(usage.cache_creation_input_tokens || fiveMinute + oneHour);
+  if (fiveMinute + oneHour === 0 && total > 0) fiveMinute = total;
+  return { total, fiveMinute, oneHour };
+}
+
+// Claude Code logs the first pass's cache durations beside the total of every
+// pass. The passes carry their own, and stand in only when they account for
+// that total exactly; otherwise the ledger rejects the conflicting record.
+/** @param {Record<string, any>} usage */
+function requestCacheWrites(usage) {
+  const writes = cacheWrites(usage);
+  if (writes.fiveMinute + writes.oneHour === writes.total) return writes;
+  const summed = usageIterations(usage).filter((pass) => pass.type === 'message').map(cacheWrites)
+    .reduce((sum, pass) => ({
+      total: sum.total + pass.total, fiveMinute: sum.fiveMinute + pass.fiveMinute, oneHour: sum.oneHour + pass.oneHour,
+    }), { total: 0, fiveMinute: 0, oneHour: 0 });
+  return summed.total === writes.total ? summed : writes;
+}
+
+/**
+ * The advisor's passes of a request, each a usage event of its own model.
+ * @param {TranscriptUsageEvent} event The request that consulted it.
+ * @param {Record<string, any>} usage
+ * @returns {TranscriptUsageEvent[]}
+ */
+function advisorEvents(event, usage) {
+  return usageIterations(usage).filter((pass) => pass.type === 'advisor_message').map((pass, index) => {
+    const writes = cacheWrites(pass);
+    return {
+      ...event,
+      eventKey: `${event.eventKey}:advisor:${index}`,
+      model: pass.model || 'claude-unknown',
+      inputTokens: pass.input_tokens,
+      cachedInputTokens: pass.cache_read_input_tokens,
+      cacheWriteInputTokens: writes.total,
+      cacheWrite5mInputTokens: writes.fiveMinute,
+      cacheWrite1hInputTokens: writes.oneHour,
+      outputTokens: pass.output_tokens,
+      reasoningOutputTokens: pass.output_tokens_details?.reasoning_tokens || 0,
+      metadata: { ...event.metadata, advisor: true },
+    };
+  });
+}
+
 /**
  * @param {TranscriptRow} row
  * @param {string} messageId
@@ -586,11 +647,7 @@ function listTranscriptFiles(root, cutoffMs, legacyFiles = new Set()) {
 function transcriptEvent(row, messageId, fullPath) {
   const usage = row.message.usage;
   const model = row.message.model || 'claude-unknown';
-  const cacheCreation = usage.cache_creation || {};
-  let cacheWrite5m = Number(cacheCreation.ephemeral_5m_input_tokens || 0);
-  const cacheWrite1h = Number(cacheCreation.ephemeral_1h_input_tokens || 0);
-  const cacheWriteTotal = Number(usage.cache_creation_input_tokens || cacheWrite5m + cacheWrite1h);
-  if (cacheWrite5m + cacheWrite1h === 0 && cacheWriteTotal > 0) cacheWrite5m = cacheWriteTotal;
+  const writes = requestCacheWrites(usage);
 
   return {
     eventKey: `claude-transcript:${row.sessionId || 'unknown-session'}:${messageId}`,
@@ -601,9 +658,9 @@ function transcriptEvent(row, messageId, fullPath) {
     project: typeof row.cwd === 'string' && row.cwd.trim() ? row.cwd.trim() : null,
     inputTokens: usage.input_tokens,
     cachedInputTokens: usage.cache_read_input_tokens,
-    cacheWriteInputTokens: cacheWriteTotal,
-    cacheWrite5mInputTokens: cacheWrite5m,
-    cacheWrite1hInputTokens: cacheWrite1h,
+    cacheWriteInputTokens: writes.total,
+    cacheWrite5mInputTokens: writes.fiveMinute,
+    cacheWrite1hInputTokens: writes.oneHour,
     outputTokens: usage.output_tokens,
     reasoningOutputTokens: usage.output_tokens_details?.reasoning_tokens || 0,
     metadata: {
@@ -674,7 +731,9 @@ function importClaudeTranscripts(store, days = 120) {
     let state;
     try { state = JSON.parse(row.state_json || '{}'); } catch { /* repair a legacy cursor */ }
     if (state?.accountingVersion !== 1) legacyFiles.add(path.resolve(row.file_path).toLowerCase());
-    else if (state.agentAttributionVersion === 1) current.set(row.file_path, row);
+    // Without `iterationVersion` the log was read by a version that dropped
+    // requests with an advisor pass, so it is read once more from the start.
+    else if (state.agentAttributionVersion === 1 && state.iterationVersion === 1) current.set(row.file_path, row);
   }
   const files = listTranscriptFiles(root, Date.now() - days * 24 * 60 * 60 * 1000, legacyFiles);
   let importedFiles = 0;
@@ -752,8 +811,7 @@ function importClaudeTranscripts(store, days = 120) {
     store.transaction(() => {
       for (const [messageId, row] of latestByMessage) {
         const event = transcriptEvent(row, messageId, fullPath);
-        const model = event.model;
-        if (row.forkedFrom || model === '<synthetic>') {
+        if (row.forkedFrom || event.model === '<synthetic>') {
           const held = copiedEventRow(store, event);
           if (held && reconciliationBackup) {
             // A stored row has its id, and the count of rows changed is a
@@ -765,19 +823,21 @@ function importClaudeTranscripts(store, days = 120) {
         }
         // One malformed message must not stop the file: the cursor still
         // advances, the row is counted as rejected, and the rest is imported.
-        try {
-          store.recordUsageEvent(event);
-        } catch (error) {
-          if (errorCode(error)) throw error;
-          rejectedRows += 1;
-          lastRejection = error instanceof Error ? error.message : String(error);
-          continue;
+        for (const record of [event, ...advisorEvents(event, row.message.usage)]) {
+          try {
+            store.recordUsageEvent(record);
+          } catch (error) {
+            if (errorCode(error)) throw error;
+            rejectedRows += 1;
+            lastRejection = error instanceof Error ? error.message : String(error);
+            continue;
+          }
+          usageEvents += 1;
+          if (String(record.model).toLowerCase().includes('fable')) fableEvents += 1;
         }
-        usageEvents += 1;
-        if (String(model).toLowerCase().includes('fable')) fableEvents += 1;
       }
       store.markImportedFile(fullPath, stat.mtimeMs, plan.startOffset + chunk.consumedBytes, {
-        collector: 'claude-transcript', agentAttributionVersion: 1, accountingVersion: 1,
+        collector: 'claude-transcript', agentAttributionVersion: 1, accountingVersion: 1, iterationVersion: 1,
       });
     });
     importedFiles += 1;
