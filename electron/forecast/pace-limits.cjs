@@ -113,11 +113,11 @@ function repeatOf(parts, usualUpper, evidenceMs) {
  * @param {UsageDay[]} days
  * @param {'active' | 'offSchedule'} phase
  * @param {number} evidenceMs
- * @param {number | null} windowPace
+ * @param {number} windowUsed
  * @param {number} windowHours
  * @returns {PaceLimit | undefined}
  */
-function phaseLimit(days, phase, evidenceMs, windowPace, windowHours) {
+function phaseLimit(days, phase, evidenceMs, windowUsed, windowHours) {
   const comparable = days.filter((day) => day[phase].hours > 0);
   if (comparable.length <= MIN_PACE_HISTORY_DAYS) return;
   /** @param {UsageDay} day */
@@ -147,8 +147,9 @@ function phaseLimit(days, phase, evidenceMs, windowPace, windowHours) {
   // The first reading and long gaps can hide several busy days. Preserve
   // the pace they support on their own. Use at least a day's hours here so
   // one point already used at the first poll is not a sustained high rate.
+  // Count points, not the window's pace: it has none until an hour has passed.
   const located = comparable.reduce((sum, day) => sum + day[phase].currentUsed, 0);
-  const unlocated = Math.max(0, (windowPace ?? 0) * windowHours - located);
+  const unlocated = Math.max(0, windowUsed - located);
   const limit = Math.max(usualUpper, recent[1] ?? 0, unlocated / Math.max(windowHours, typicalHours));
   return { rate: limit, ...repeatOf(candidates.map((day) => day[phase]), usualUpper, evidenceMs) };
 }
@@ -170,8 +171,8 @@ function paceLimits(samples, view, schedule, anchors, resetDates) {
       || row.sourceId !== current.sourceId || row.bucketId !== current.bucketId)) return {};
   const days = spendingDays(samples, schedule, view, resetDates);
   return {
-    active: phaseLimit(days, 'active', evidenceMs, anchors.windowPace, anchors.activeHours),
-    offSchedule: phaseLimit(days, 'offSchedule', evidenceMs, anchors.offWindowPace, anchors.offHours),
+    active: phaseLimit(days, 'active', evidenceMs, anchors.activeUsed, anchors.activeHours),
+    offSchedule: phaseLimit(days, 'offSchedule', evidenceMs, anchors.offUsed, anchors.offHours),
   };
 }
 
