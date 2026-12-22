@@ -96,7 +96,7 @@ test('only date suffixes borrow a catalogue row; the next point release is unpri
     ['gpt-5.6-sol-2026-08', 'gpt-5.6-sol'],
     ['CLAUDE-FABLE-5-1', 'claude-fable-5-1'],
   ]) assert.equal(store.resolvePrice(model)?.model, row, model);
-  for (const model of ['claude-fable-5-3', 'claude-opus-5-6', 'claude-fable-5-v2', 'claude-fable-5.1']) {
+  for (const model of ['claude-fable-5-3', 'claude-opus-5-7', 'claude-fable-5-v2', 'claude-fable-5.1']) {
     assert.equal(store.resolvePrice(model), null, `${model} must not borrow a predecessor's price`);
   }
 });
@@ -170,7 +170,7 @@ test('allowance pressure weighs a Fable 5.1 cache read at its own quarter-dollar
   const fable51 = pairScenario(t, 'claude-fable-5-1');
   assert.equal(fable51.available, true);
   assert.equal(fable51.calibration.method, 'fable-anchor-pair');
-  assert.equal(fable51.calibration.profile, 'allowance-pressure-v4');
+  assert.equal(fable51.calibration.profile, 'allowance-pressure-v5');
   near(fable51.calibration.pairMeasuredPressure, 0.25, 1e-12, 'Fable 5.1 pressure');
   near(fable51.calibration.percentPerPressureUnit, 20, 1e-9, 'Fable 5.1 rate');
   const dated = pairScenario(t, 'claude-fable-5-1-20260901');
@@ -197,11 +197,11 @@ test('the overall-share split uses the Fable 5.1 and Opus 5.5 weights', (t) => {
   const { context, projection } = shareScenario(t, 'claude-fable-5-1', { cachedInputTokens: 4 * MILLION },
     'claude-opus-5-5', { inputTokens: 250_000 });
   assert.equal(projection.calibration.method, 'overall-share');
-  assert.equal(projection.calibration.profile, 'allowance-pressure-v4');
+  assert.equal(projection.calibration.profile, 'allowance-pressure-v5');
   near(projection.usedPercent, 10, 1e-9, 'Fable 5.1 with Opus 5.5');
   const quota = context.store.getQuota('claude-fable', context.store.getSettings(), NOW);
   assert.equal(quota.provenance, 'derived-tokens');
-  assert.equal(quota.metadata.calibration.profile, 'allowance-pressure-v4');
+  assert.equal(quota.metadata.calibration.profile, 'allowance-pressure-v5');
   assert.equal(quota.bucketName, 'Fable weekly');
 
   // The same tokens on the predecessors weigh differently.

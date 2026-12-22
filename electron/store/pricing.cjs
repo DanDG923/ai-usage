@@ -157,6 +157,13 @@ const BUILT_IN_PRICES = Object.freeze([
     input: 10, cacheWrite: 12.5, cacheWrite1h: 20, cacheRead: 1, output: 50,
     effectiveFrom: '2026-08-01', sourceUrl: CLAUDE_PRICING_URL,
   },
+  // Opus 5.6 and Sonnet 5.6 standard rates verified 2026-12-22, both released
+  // 2026-12-21 at exactly their 5.5 rates, with no long-context tier.
+  {
+    model: 'claude-opus-5-6',
+    input: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20,
+    effectiveFrom: '2026-12-21', sourceUrl: CLAUDE_PRICING_URL,
+  },
   {
     model: 'claude-opus-5-5',
     input: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20,
@@ -171,6 +178,11 @@ const BUILT_IN_PRICES = Object.freeze([
     model: 'claude-opus-4-8',
     input: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25,
     effectiveFrom: '2026-08-01', sourceUrl: CLAUDE_PRICING_URL,
+  },
+  {
+    model: 'claude-sonnet-5-6',
+    input: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10,
+    effectiveFrom: '2026-12-21', sourceUrl: CLAUDE_PRICING_URL,
   },
   // Sonnet 5.5 standard rates verified 2026-10-07, the day its cache reads
   // fell from $0.20 to $0.10 per MTok; it differs from Sonnet 5 only there.
