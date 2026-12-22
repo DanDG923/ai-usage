@@ -83,6 +83,7 @@ const APP_VERSION = require('../package.json').version;
 // The exit message becomes the source's status text, which the dashboard and
 // a desktop notification display. Only a short, single-line excerpt of the
 // final stderr output is useful there; the full buffer stays in this process.
+// An error the app server replies with takes the same path and the same limit.
 const MAX_STDERR_EXCERPT = 240;
 
 /** @param {unknown} stderr */
@@ -139,7 +140,7 @@ class JsonLineClient {
       if (!pending) return;
       this.pending.delete(message.id);
       clearTimeout(pending.timer);
-      if (message.error) pending.reject(new Error(message.error.message || JSON.stringify(message.error)));
+      if (message.error) pending.reject(new Error(stderrExcerpt(message.error.message || JSON.stringify(message.error))));
       else pending.resolve(message.result);
     });
     this.child.once('exit', (code, signal) => {

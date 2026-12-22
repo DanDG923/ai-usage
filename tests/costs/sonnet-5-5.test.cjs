@@ -55,7 +55,7 @@ test('Sonnet 5.5 has its own price row, with cache reads at $0.10', (t) => {
   for (const model of ['claude-sonnet-5-5-20260928', 'CLAUDE-SONNET-5-5']) {
     assert.equal(store.resolvePrice(model)?.model, 'claude-sonnet-5-5', model);
   }
-  assert.equal(store.resolvePrice('claude-sonnet-5-6'), null, 'the next point release does not borrow it');
+  assert.equal(store.resolvePrice('claude-sonnet-5-7'), null, 'the next point release does not borrow it');
 });
 
 test('Sonnet 5.5 prices every category at its own rate, at any prompt length', (t) => {
@@ -104,6 +104,6 @@ test('the Fable estimate weighs Sonnet 5.5 cache reads at $0.10, not Sonnet 5\'s
   const projection = projectFableAllowance(context.store, NOW);
   assert.equal(projection.available, true);
   assert.equal(projection.calibration.method, 'overall-share');
-  assert.equal(projection.calibration.profile, 'allowance-pressure-v4');
+  assert.equal(projection.calibration.profile, 'allowance-pressure-v5');
   near(projection.usedPercent, 10, 1e-9, 'Fable 5.1 with Sonnet 5.5');
 });

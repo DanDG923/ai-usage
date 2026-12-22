@@ -83,6 +83,20 @@ test('the JSON-line client still resolves valid JSON-line responses', async () =
   client.close();
 });
 
+test('an error the app server replies with is cut to one short line', async () => {
+  const child = makeChild();
+  const client = new JsonLineClient(FIXTURE_CODEX, () => child);
+  const response = client.request('account/usage/read');
+  child.stdout.write(`${JSON.stringify({ id: 1, error: { message: `${'x'.repeat(5000)}\n\u202elast line` } })}\n`);
+
+  await assert.rejects(response, (error) => {
+    assert.ok(error.message.length <= 241);
+    assert.match(error.message, /x last line$/);
+    return true;
+  });
+  client.close();
+});
+
 test('a rate-limit window with no used percentage remains unknown', () => {
   const observations = [];
   const count = recordRateLimit({

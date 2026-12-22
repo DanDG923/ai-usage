@@ -167,17 +167,23 @@ const FABLE_ALLOWANCE_SHARE = FABLE.allowanceShare;
 // reads weighed five times their $0.20 rate and every other category a quarter
 // more than its own.
 //
+// v5 adds Opus 5.6 and Sonnet 5.6. The family fallback matched them to Opus 5
+// and Sonnet 5, so an Opus 5.6 cache read weighed two and a half times its
+// $0.20 rate and a Sonnet 5.6 one twice its $0.10.
+//
 // One row per model the registry names, so a model added there without a
 // weight here does not type-check. Input, 5-minute write, 1-hour write, cache
 // read, output.
 /** @type {Record<import('./providers.mjs').ClaudeModelId, [number, number, number, number, number]>} */
-const ALLOWANCE_PRESSURE_V4 = {
+const ALLOWANCE_PRESSURE_V5 = {
   'claude-fable-5-2': [8, 10, 16, 0.2, 40],
   'claude-fable-5-1': [10, 12.5, 20, 0.25, 50],
   'claude-fable-5': [10, 12.5, 20, 1, 50],
+  'claude-opus-5-6': [4, 5, 8, 0.2, 20],
   'claude-opus-5-5': [4, 5, 8, 0.2, 20],
   'claude-opus-5': [5, 6.25, 10, 0.5, 25],
   'claude-opus-4-8': [5, 6.25, 10, 0.5, 25],
+  'claude-sonnet-5-6': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5-5': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5': [2, 2.5, 4, 0.2, 10],
   'claude-haiku-5-5': [0.1, 0.125, 0.2, 0.01, 0.5],
@@ -191,7 +197,7 @@ const ALLOWANCE_PRESSURE_V4 = {
 // a variant matches its exact family, not a shorter prefix. Built once; the
 // per-model answer is remembered because the pressure scan asks for it once
 // per usage event.
-const ALLOWANCE_PROFILES = Object.entries(ALLOWANCE_PRESSURE_V4)
+const ALLOWANCE_PROFILES = Object.entries(ALLOWANCE_PRESSURE_V5)
   .map(([name, [input, write5m, write1h, read, output]]) => ({ name, input, write5m, write1h, read, output }))
   .sort((a, b) => b.name.length - a.name.length);
 /** @type {Map<string, typeof ALLOWANCE_PROFILES[number] | null>} */
@@ -644,7 +650,7 @@ function computeProjection(store, nowMs, { freshReadGraceMs } = {}) {
       anchoredAt: anchor ? anchor.observed_at : null,
       measuredSteps: steps.length,
       measuredPairs: pair.pairs,
-      profile: 'allowance-pressure-v4',
+      profile: 'allowance-pressure-v5',
       pairMeasuredPressure: pair.measuredPressure,
       steppedPercent: stepped,
       projectedTailPercent: tail,

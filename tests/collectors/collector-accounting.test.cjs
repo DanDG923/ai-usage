@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
+const { expandSnapshot } = require('../../electron/backup-export.cjs');
 const { UsageStore } = require('../../electron/store.cjs');
 const { importLocalSessions, refreshCodex } = require('../../electron/codex-collector.cjs');
 const { importClaudeTranscripts, importClaudeInbox } = require('../../electron/claude-collector.cjs');
@@ -193,7 +194,9 @@ test('legacy source-backed duplicates are backed up and repaired once without de
   assert.ok(fs.existsSync(result.reconciliationBackup.exportPath));
   const backup = store.readExport(result.reconciliationBackup.exportPath);
   assert.equal(backup.usageEvents.length, 10, 'the safety copy retains the complete pre-repair ledger');
-  const backupDatabase = new DatabaseSync(result.reconciliationBackup.databasePath, { readOnly: true });
+  const unpacked = path.join(store.backupDirectory, 'unpacked.sqlite');
+  expandSnapshot(result.reconciliationBackup.databasePath, unpacked);
+  const backupDatabase = new DatabaseSync(unpacked, { readOnly: true });
   try {
     assert.equal(backupDatabase.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(backupDatabase.prepare('SELECT COUNT(*) AS count FROM usage_events').get().count, 10);

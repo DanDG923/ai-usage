@@ -107,6 +107,6 @@ test('the Fable estimate weighs Fable 5.2 at its own rates, not Fable 5\'s', (t)
   const projection = projectFableAllowance(context.store, NOW);
   assert.equal(projection.available, true);
   assert.equal(projection.calibration.method, 'overall-share');
-  assert.equal(projection.calibration.profile, 'allowance-pressure-v4');
+  assert.equal(projection.calibration.profile, 'allowance-pressure-v5');
   near(projection.usedPercent, 10, 1e-9, 'Fable 5.2 with Opus 5.5');
 });

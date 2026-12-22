@@ -18,12 +18,13 @@ The **Costs** search filters model and project summaries and searches every reco
 
 ## Pricing and the catalogue
 
-Costs include every model present in the imported Codex and Claude Code token records. The built-in catalogue covers GPT-6.3 Astra, GPT-6.2 Astra and Sol, and earlier Astra, Sol, Terra and Luna models. Claude prices include Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.5, Sonnet 5, Haiku 5.5, Haiku 4.5, Fable 5.2, Fable 5.1 and Fable 5.
+Costs include every model present in the imported Codex and Claude Code token records. The built-in catalogue covers GPT-6.3 Astra, GPT-6.2 Astra and Sol, and earlier Astra, Sol, Terra and Luna models. Claude prices include Opus 5.6, Opus 5.5, Opus 5, Opus 4.8, Sonnet 5.6, Sonnet 5.5, Sonnet 5, Haiku 5.5, Haiku 4.5, Fable 5.2, Fable 5.1 and Fable 5.
 
 ### Claude models
 
 - [Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview), released on 9 November 2026, costs $8 input, $10 five-minute cache writes, $16 one-hour cache writes, $0.20 cache reads and $40 output per million tokens, four fifths of Fable 5.1's rates, across its full 1M context window.
 - Fable 5.1 differs from Fable 5 only in cache reads, $0.25 rather than $1 per million tokens.
+- [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) and [Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview), released on 21 December 2026, cost the same as Opus 5.5 and Sonnet 5.5 in every category, across their full 1M context windows.
 - Sonnet 5.5 differs from Sonnet 5 only in cache reads, $0.10 rather than $0.20 since 7 October 2026.
 - [Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview), released on 7 October 2026, is priced by prompt length: a request whose prompt (uncached input, cache reads and cache writes) is 100,000 tokens or fewer costs $0.10 input, $0.125 five-minute cache writes, $0.20 one-hour cache writes, $0.01 cache reads, and $0.50 output per million tokens, and a longer request pays five times each of those rates, output included. Settings shows the first set of rates; the longer-prompt rates are five times whatever is saved there.
 

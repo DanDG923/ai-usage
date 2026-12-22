@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { withTempStore } = require('../helpers/stores.cjs');
+const { compressSnapshot, expandSnapshot } = require('../../electron/backup-export.cjs');
 const { exhaustionTime, forecastQuota } = require('../../electron/forecast.cjs');
 const { iso } = require('../helpers/time.cjs');
 
@@ -204,19 +205,103 @@ test('restoring an older SQLite backup keeps the settings that backup never stor
   // Make the copy look like a version that predates the newer settings and
   // stored the desktop-notification switch under its old name.
   const { DatabaseSync } = require('node:sqlite');
-  const old = new DatabaseSync(backup.databasePath);
+  // Versions before 1.0.73 also kept the copy uncompressed.
+  const legacy = backup.databasePath.replace(/\.gz$/, '');
+  expandSnapshot(backup.databasePath, legacy);
+  const old = new DatabaseSync(legacy);
   old.exec("DELETE FROM settings WHERE key != 'theme'");
   old.exec(`UPDATE settings SET value_json = '"dark"' WHERE key = 'theme'`);
   old.exec("INSERT INTO settings(key, value_json, updated_at) VALUES ('notifyInApp', 'false', '2026-01-01T00:00:00Z')");
   old.close();
   store.updateSettings({ notifyDesktop: true });
-  const payload = store.readExport(backup.databasePath);
+  const payload = store.readExport(legacy);
   try {
     assert.equal(store.restoreFromExport(payload).settings, 2);
   } finally { payload.close?.(); }
   const settings = store.getSettings();
   assert.deepEqual([settings.theme, settings.notifyDesktop, settings.claudeFreeResets, settings.softwareRendering],
     ['dark', false, 2, false]);
+}));
+
+test('the SQLite copy is compressed, restores without its export and leaves nothing unpacked', () => withStore((store) => {
+  store.recordUsageEvent({ eventKey: 'kept', sourceId: 'claude', occurredAt: '2026-09-01T12:00:00Z', model: 'claude-opus-5', inputTokens: 42 });
+  const backup = store.createBackup({ exportJson: false });
+  assert.match(backup.databasePath, /\.sqlite\.gz$/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)], 'the plain copy is dropped');
+  const plain = path.join(store.backupDirectory, 'plain.sqlite');
+  expandSnapshot(backup.databasePath, plain);
+  assert.ok(fs.statSync(backup.databasePath).size < fs.statSync(plain).size / 2);
+  fs.rmSync(plain);
+
+  store.prepare('DELETE FROM usage_events').run();
+  assert.equal(store.restoreFromBackup(backup.databasePath).usageEvents, 1);
+  assert.equal(store.prepare("SELECT input_tokens FROM usage_events WHERE event_key = 'kept'").get().input_tokens, 42);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)]);
+
+  const bytes = fs.readFileSync(backup.databasePath);
+  fs.writeFileSync(backup.databasePath, bytes.subarray(0, bytes.length - 20));
+  assert.throws(() => store.restoreFromBackup(backup.databasePath), /not a readable AI Usage backup/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), [path.basename(backup.databasePath)], 'a damaged copy leaves nothing behind');
+}));
+
+test('a compressed copy is unpacked a chunk at a time and checked throughout', (t) => {
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ai-usage-snapshot-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const [source, packed, plain] = ['source', 'packed.gz', 'plain'].map((name) => path.join(directory, name));
+  // Chunks that do and do not compress, and a last one that is not full.
+  const contents = Buffer.concat([Buffer.alloc(5 * 1024 * 1024, 'usage'), require('node:crypto').randomBytes(9 * 1024 * 1024)]);
+  fs.writeFileSync(source, contents);
+  compressSnapshot(source, packed);
+  const bytes = fs.readFileSync(packed);
+  assert.ok(require('node:zlib').gunzipSync(bytes).equals(contents), 'any gzip tool reads the file');
+
+  const write = t.mock.method(fs, 'writeSync');
+  expandSnapshot(packed, plain);
+  const largest = Math.max(...write.mock.calls.map((call) => call.arguments[1].length));
+  write.mock.restore();
+  assert.ok(largest <= 4 * 1024 * 1024, 'no more than one chunk is held');
+  assert.ok(fs.readFileSync(plain).equals(contents));
+
+  const refuses = (damaged, reason) => {
+    fs.rmSync(plain, { force: true });
+    fs.writeFileSync(packed, damaged);
+    assert.throws(() => expandSnapshot(packed, plain), undefined, reason);
+  };
+  const flipped = Buffer.from(bytes);
+  flipped[bytes.length - 100_000] ^= 1;
+  refuses(flipped, 'a changed byte');
+  refuses(bytes.subarray(0, bytes.length - 3), 'a cut trailer');
+  refuses(bytes.subarray(0, bytes.length - 100_000), 'a cut chunk');
+  refuses(Buffer.concat([bytes, Buffer.from('extra')]), 'trailing bytes');
+  refuses(Buffer.alloc(0), 'an empty file');
+
+  let read = t.mock.method(fs, 'readSync');
+  refuses(Buffer.concat(Array.from({ length: 1000 }, () => require('node:zlib').gzipSync('x'))), 'a file of tiny members');
+  assert.ok(read.mock.callCount() <= 2, 'refused at the first of them');
+  read.mock.restore();
+
+  // A disk may return less than was asked for; the chunks are filled all the same.
+  const { readSync } = fs;
+  for (const file of [plain, packed]) fs.rmSync(file, { force: true });
+  read = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => readSync(fd, buffer, offset, Math.min(length, 1_000_000), position));
+  compressSnapshot(source, packed);
+  expandSnapshot(packed, plain);
+  read.mock.restore();
+  assert.ok(fs.readFileSync(packed).equals(bytes));
+  assert.ok(fs.readFileSync(plain).equals(contents));
+});
+
+test('a small file made to unpack to far more than a ledger is refused early', () => withStore((store) => {
+  const [source, bomb] = ['source', 'bomb.sqlite.gz'].map((name) => path.join(store.backupDirectory, name));
+  fs.writeFileSync(source, Buffer.alloc(80 * 1024 * 1024));
+  compressSnapshot(source, bomb);
+  fs.rmSync(source);
+  const plain = path.join(store.backupDirectory, 'plain');
+  assert.throws(() => expandSnapshot(bomb, plain), /far more than a ledger/);
+  assert.equal(fs.statSync(plain).size, 64 * 1024 * 1024, 'nothing is written past the limit');
+  fs.rmSync(plain);
+  assert.throws(() => store.restoreFromBackup(bomb), /not a readable AI Usage backup/);
+  assert.deepEqual(fs.readdirSync(store.backupDirectory), ['bomb.sqlite.gz'], 'the part already unpacked is removed');
 }));
 
 test('a backup recreates a backup folder deleted while the app runs', () => withStore((store) => {
