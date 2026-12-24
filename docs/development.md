@@ -18,8 +18,9 @@ npm run typecheck
 npm test
 npm run build:web
 npm audit
-npm run build
 ```
+
+To package the app, run `npm run build` in place of `npm test` and `npm run build:web`: it runs both itself.
 
 Linting uses oxlint (typescript-eslint does not yet support the TypeScript 7 compiler this project builds with) and Prettier formats the renderer source.
 

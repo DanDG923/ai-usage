@@ -71,8 +71,9 @@ npm run format:check
 npm run typecheck
 npm test
 npm run build:web
-npm run build
 ```
+
+`npm run build` packages the app. It runs the tests and the web build itself, so use it in place of the last two commands, not after them.
 
 `npm run dev` starts the dashboard with a live renderer. [Development](docs/development.md) describes every check, what CI runs, and the source layout.
 
