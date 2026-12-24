@@ -5,6 +5,7 @@
 - Improve weekly forecasts when the first reading after a reset already shows heavy use. During the first hour, a spike from the previous week could make the forecast underestimate how quickly your allowance would run out.
 - Update Electron to 45.8.2 and the Claude Agent SDK to 0.3.353. Update the indirect Hono dependency to 4.13.28 for security fixes.
 - Update the Lucide React icon library to 1.94.0, the Node.js type definitions to 24.19.5 and oxlint to 1.97.0.
+- Use Node.js 26.15.1 for builds and CI to pick up a security fix for JSON parsing. The app uses the separate Node.js 24.24.0 runtime bundled with Electron 45.8.2.
 
 ## 1.0.73 — 22 December 2026
 
